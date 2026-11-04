@@ -52,6 +52,8 @@ class TelephonyVADState:
         self.noise_floor: float = 40.0
         self.consecutive_candidate_frames: int = 0
         self.consecutive_silence_frames: int = 0
+        self.accumulated_candidate_sec: float = 0.0
+        self.accumulated_silence_sec: float = 0.0
         self.speech_active: bool = False
         self.preroll_buffer_16k: bytearray = bytearray()
         self.last_interrupt_time: float = 0.0
@@ -207,6 +209,7 @@ class TelephonyVAD:
         is_candidate = (rms >= threshold) and webrtc_speech and is_physical
 
         pcm16k = resample_8k_to_16k(raw_pcm8k)
+        frame_duration_sec = (len(raw_pcm8k) // 2) / 8000.0
 
         is_barge_in = False
         is_utterance_complete = False
@@ -218,20 +221,27 @@ class TelephonyVAD:
         if is_bot_speaking:
             if is_candidate and not in_cooldown:
                 state.consecutive_candidate_frames += 1
+                state.accumulated_candidate_sec += frame_duration_sec
                 state.preroll_buffer_16k.extend(pcm16k)
 
-                # Require sustained consecutive frames (~120ms) before confirming barge-in
-                if state.consecutive_candidate_frames >= self.REQUIRED_BARGEIN_CONSECUTIVE_FRAMES:
+                # Require sustained candidate speech (~100-120ms) before confirming barge-in
+                if (
+                    state.consecutive_candidate_frames >= self.REQUIRED_BARGEIN_CONSECUTIVE_FRAMES
+                    or state.accumulated_candidate_sec >= 0.100
+                ):
                     is_barge_in = True
                     state.last_interrupt_time = now
                     state.speech_active = True
                     state.consecutive_silence_frames = 0
+                    state.accumulated_silence_sec = 0.0
                     preroll_to_return = bytes(state.preroll_buffer_16k)
                     state.preroll_buffer_16k.clear()
                     state.consecutive_candidate_frames = 0
+                    state.accumulated_candidate_sec = 0.0
             else:
                 # Reset candidate counter on drop below threshold
                 state.consecutive_candidate_frames = 0
+                state.accumulated_candidate_sec = 0.0
                 state.preroll_buffer_16k.clear()
 
         # ----------------------------------------------------------------------
@@ -242,13 +252,20 @@ class TelephonyVAD:
                 if not state.speech_active:
                     state.speech_active = True
                 state.consecutive_silence_frames = 0
+                state.accumulated_silence_sec = 0.0
             else:
                 if state.speech_active:
                     state.consecutive_silence_frames += 1
-                    if state.consecutive_silence_frames >= self.SILENCE_FRAMES_ENDPOINT:
+                    state.accumulated_silence_sec += frame_duration_sec
+                    # Complete utterance when trailing silence reaches ~440-550ms
+                    if (
+                        state.consecutive_silence_frames >= self.SILENCE_FRAMES_ENDPOINT
+                        or state.accumulated_silence_sec >= 0.440
+                    ):
                         is_utterance_complete = True
                         state.speech_active = False
                         state.consecutive_silence_frames = 0
+                        state.accumulated_silence_sec = 0.0
 
         metrics = TelephonyFrameMetrics(
             rms=round(rms, 1),
