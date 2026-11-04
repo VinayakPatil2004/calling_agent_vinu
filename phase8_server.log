@@ -1,0 +1,287 @@
+[2026-11-04 15:09:13] [INFO] [citylinc.knowledge] CityLinc Knowledge Base Loaded: 315 route records, 120 unique route numbers, 3547 timetable trips, 1187 unique stations.
+[2026-11-04 15:09:13] [INFO] [citylinc.knowledge] Loaded 3 bus pass categories.
+[2026-11-04 15:09:13] [INFO] [citylinc.locations] LocationIntelligenceService ready: 1187 unique physical stations, 30 verified hospitals, 417 landmarks indexed.
+[2026-11-04 15:09:14] [INFO] [citylinc.transit_graph] TransitNetworkGraph Loaded: 1187 platform nodes, 786 station clusters, 315 routes, 120 line numbers.
+INFO:     Started server process [21300]
+INFO:     Waiting for application startup.
+[2026-11-04 15:09:14] [INFO] [citylinc] ============================================================
+[2026-11-04 15:09:14] [INFO] [citylinc] Starting CityLinc Multilingual Voice Agent v1.0.0
+[2026-11-04 15:09:14] [INFO] [citylinc] Supported Languages: mr-IN, hi-IN, en-IN
+[2026-11-04 15:09:14] [INFO] [citylinc] STT Model: saaras:v4 | TTS Model: bulbul:v3
+[2026-11-04 15:09:14] [INFO] [citylinc] Sarvam API Key Configured: True
+[2026-11-04 15:09:15] [INFO] [citylinc.repository.transit] [PostgresTransitRepo] Loading complete transit catalog from Supabase...
+[2026-11-04 15:09:15] [INFO] [citylinc.repository.transit] [PostgresTransitRepo] Catalog loaded successfully: 1187 stations, 315 routes, 12909 stops, 3547 trips.
+[2026-11-04 15:09:15] [INFO] [citylinc.repository.fare] [PostgresFareRepo] Loaded 3 pass categories with 9 products.
+[2026-11-04 15:09:15] [INFO] [citylinc.knowledge] [CityLincKnowledge] Loaded from Supabase PostgreSQL: 315 route records, 120 unique route numbers, 3547 timetable trips, 1187 unique stations, 3 pass categories.
+[2026-11-04 15:09:15] [INFO] [citylinc] [Startup] CityLinc Knowledge successfully primed from Supabase PostgreSQL.
+[2026-11-04 15:09:15] [INFO] [citylinc] CityLinc Knowledge Loaded: 3547 timetable trips across 315 route records (120 unique route numbers), 1187 stations.
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Batch-expired 10 stale calls.
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for ca1d59a8-6378-49ba-91d7-9efb29a6461a with remaining 7.7s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 7s timeout (graceful warning at -13s) for call ca1d59a8-6378-49ba-91d7-9efb29a6461a
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for 5b1beaea-90f4-44b0-85b9-554fca3cf5c9 with remaining 142.3s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 142s timeout (graceful warning at 122s) for call 5b1beaea-90f4-44b0-85b9-554fca3cf5c9
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for a38ece2d-997d-434d-91c3-70c4c420a06a with remaining 13.4s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 13s timeout (graceful warning at -7s) for call a38ece2d-997d-434d-91c3-70c4c420a06a
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for adc7855b-2174-4dc8-98ec-8f2ce34d4195 with remaining 91.6s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 91s timeout (graceful warning at 71s) for call adc7855b-2174-4dc8-98ec-8f2ce34d4195
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for tel_35724473_1 with remaining 14.4s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 14s timeout (graceful warning at -6s) for call tel_35724473_1
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for tel_35724473_2 with remaining 14.7s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 14s timeout (graceful warning at -6s) for call tel_35724473_2
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for tel_35724473_3 with remaining 14.9s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 14s timeout (graceful warning at -6s) for call tel_35724473_3
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for tel_95144884_1 with remaining 34.7s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 34s timeout (graceful warning at 14s) for call tel_95144884_1
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for tel_95144884_2 with remaining 35.2s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 35s timeout (graceful warning at 15s) for call tel_95144884_2
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for tel_95144884_3 with remaining 35.5s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 35s timeout (graceful warning at 15s) for call tel_95144884_3
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for bc5a5095-bca7-4673-9bcd-ff34fccd8964 with remaining 141.3s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 141s timeout (graceful warning at 121s) for call bc5a5095-bca7-4673-9bcd-ff34fccd8964
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for eaf0fd45-b32e-4faf-a0ec-b4974d6cfe3f with remaining 142.6s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 142s timeout (graceful warning at 122s) for call eaf0fd45-b32e-4faf-a0ec-b4974d6cfe3f
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for 49794918-9c41-410f-b1ec-fb09970721dc with remaining 143.7s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 143s timeout (graceful warning at 123s) for call 49794918-9c41-410f-b1ec-fb09970721dc
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for 14b4ffc1-8ac2-4d06-b814-56e2c07ce21f with remaining 144.2s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 144s timeout (graceful warning at 124s) for call 14b4ffc1-8ac2-4d06-b814-56e2c07ce21f
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for browser_test_932321 with remaining 36.6s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 36s timeout (graceful warning at 16s) for call browser_test_932321
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for 003a2819-b662-4278-b13a-e70fe5035030 with remaining 141.7s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 141s timeout (graceful warning at 121s) for call 003a2819-b662-4278-b13a-e70fe5035030
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for f0ebb8e6-9d15-4a75-95e2-4d7f7500a963 with remaining 142.9s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 142s timeout (graceful warning at 122s) for call f0ebb8e6-9d15-4a75-95e2-4d7f7500a963
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for ef327061-445f-4036-a494-3764090f62e0 with remaining 144.0s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 143s timeout (graceful warning at 123s) for call ef327061-445f-4036-a494-3764090f62e0
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for 01681d7c-8274-417a-b9db-66bffb1a8a37 with remaining 144.5s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 144s timeout (graceful warning at 124s) for call 01681d7c-8274-417a-b9db-66bffb1a8a37
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for 01d131c8-9649-4aec-9db9-0a92da8792d0 with remaining 144.8s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 144s timeout (graceful warning at 124s) for call 01d131c8-9649-4aec-9db9-0a92da8792d0
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for 4fdabfa5-59f3-45b6-b6a6-23dfc733b254 with remaining 145.1s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 145s timeout (graceful warning at 125s) for call 4fdabfa5-59f3-45b6-b6a6-23dfc733b254
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CrashRecovery] Rescheduling timeout for test_ws_1793785056755 with remaining 81.0s
+[2026-11-04 15:09:15] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 80s timeout (graceful warning at 60s) for call test_ws_1793785056755
+[2026-11-04 15:09:15] [INFO] [citylinc] Phase 4.5 Call Restriction Service: Max 3 calls/day (IST), 180s max duration | Recovered 32 active calls.
+[2026-11-04 15:09:15] [INFO] [citylinc] ============================================================
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8089 (Press CTRL+C to quit)
+INFO:     127.0.0.1:56274 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56277 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56283 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:17] [INFO] [citylinc.orchestrator] Created new session: f99875f3-3020-4866-8e84-aa348f491bac [Default Language: mr-IN]
+[2026-11-04 15:09:17] [INFO] [citylinc.ws] WebSocket client connected. Session: f99875f3-3020-4866-8e84-aa348f491bac
+[2026-11-04 15:09:17] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=f99875f3-3020-4866-8e84-aa348f491bac (quota unaffected)
+[2026-11-04 15:09:17] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call f99875f3-3020-4866-8e84-aa348f491bac
+[2026-11-04 15:09:17] [INFO] [citylinc.context] Initialized new transit context for session: f99875f3-3020-4866-8e84-aa348f491bac
+[2026-11-04 15:09:22] [WARNING] [citylinc.call_restriction] [CallDuration] Call ca1d59a8-6378-49ba-91d7-9efb29a6461a reached maximum allowed duration of 7s! Enforcing automatic termination.
+[2026-11-04 15:09:22] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for ca1d59a8-6378-49ba-91d7-9efb29a6461a. Relying on WebSocket close.
+[2026-11-04 15:09:23] [INFO] [citylinc.call_restriction] [CallDuration] Call ca1d59a8-6378-49ba-91d7-9efb29a6461a terminated at limit. Duration: 179.5s | Status: terminated
+[2026-11-04 15:09:23] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 482304 b64 chars for text 'Nashik Road ते Cbs दरम्यान थेट बस उपलब्ध...'
+[2026-11-04 15:09:23] [INFO] [citylinc.ws] Text language switched: mr-IN -> hi-IN
+[2026-11-04 15:09:25] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 161280 b64 chars for text 'मुझे समझ नहीं आया। कृपया बताएं कि आपको क...'
+[2026-11-04 15:09:25] [INFO] [citylinc.ws] Text language switched: hi-IN -> en-IN
+[2026-11-04 15:09:28] [WARNING] [citylinc.call_restriction] [CallDuration] Call a38ece2d-997d-434d-91c3-70c4c420a06a reached maximum allowed duration of 13s! Enforcing automatic termination.
+[2026-11-04 15:09:28] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for a38ece2d-997d-434d-91c3-70c4c420a06a. Relying on WebSocket close.
+[2026-11-04 15:09:29] [INFO] [citylinc.call_restriction] [CallDuration] Call a38ece2d-997d-434d-91c3-70c4c420a06a terminated at limit. Duration: 179.8s | Status: terminated
+[2026-11-04 15:09:29] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 339968 b64 chars for text 'CityLinc Student Bus Pass: 50% concessio...'
+[2026-11-04 15:09:29] [INFO] [citylinc.ws] WebSocket client disconnected: f99875f3-3020-4866-8e84-aa348f491bac
+INFO:     127.0.0.1:56290 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:29] [INFO] [citylinc.orchestrator] Created new session: d4243176-8848-4d3a-97ec-778907ab2eeb [Default Language: mr-IN]
+[2026-11-04 15:09:29] [INFO] [citylinc.ws] WebSocket client connected. Session: d4243176-8848-4d3a-97ec-778907ab2eeb
+[2026-11-04 15:09:29] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for f99875f3-3020-4866-8e84-aa348f491bac: Duration: 12.0s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:29] [INFO] [citylinc.orchestrator] Closed session: f99875f3-3020-4866-8e84-aa348f491bac
+[2026-11-04 15:09:29] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=d4243176-8848-4d3a-97ec-778907ab2eeb (quota unaffected)
+[2026-11-04 15:09:29] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call d4243176-8848-4d3a-97ec-778907ab2eeb
+[2026-11-04 15:09:29] [INFO] [citylinc.context] Initialized new transit context for session: d4243176-8848-4d3a-97ec-778907ab2eeb
+[2026-11-04 15:09:31] [WARNING] [citylinc.call_restriction] [CallDuration] Call tel_35724473_1 reached maximum allowed duration of 14s! Enforcing automatic termination.
+[2026-11-04 15:09:31] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for tel_35724473_1. Relying on WebSocket close.
+[2026-11-04 15:09:31] [WARNING] [citylinc.call_restriction] [CallDuration] Call tel_35724473_2 reached maximum allowed duration of 14s! Enforcing automatic termination.
+[2026-11-04 15:09:31] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for tel_35724473_2. Relying on WebSocket close.
+[2026-11-04 15:09:31] [WARNING] [citylinc.call_restriction] [CallDuration] Call tel_35724473_3 reached maximum allowed duration of 14s! Enforcing automatic termination.
+[2026-11-04 15:09:31] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for tel_35724473_3. Relying on WebSocket close.
+[2026-11-04 15:09:31] [INFO] [citylinc.call_restriction] [CallDuration] Call tel_35724473_2 terminated at limit. Duration: 180.7s | Status: terminated
+[2026-11-04 15:09:31] [INFO] [citylinc.call_restriction] [CallDuration] Call tel_35724473_3 terminated at limit. Duration: 180.4s | Status: terminated
+[2026-11-04 15:09:31] [INFO] [citylinc.call_restriction] [CallDuration] Call tel_35724473_1 terminated at limit. Duration: 180.9s | Status: terminated
+[2026-11-04 15:09:34] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 525824 b64 chars for text 'Cbs ते Nashik Road दरम्यान थेट बस उपलब्ध...'
+[2026-11-04 15:09:36] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 139776 b64 chars for text 'Panchavati परिसरातील प्रमुख बस थांबे: Pa...'
+[2026-11-04 15:09:37] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 124928 b64 chars for text 'मार्ग दोनशे दोन ची पुढची बस CBS/Mela Sta...'
+[2026-11-04 15:09:40] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 236032 b64 chars for text 'Cbs ते Nashik Road (दहा किलोमीटर) प्रवास...'
+[2026-11-04 15:09:45] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 399872 b64 chars for text 'सिटीलिंक विद्यार्थी पास (Student Pass): ...'
+[2026-11-04 15:09:46] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 88576 b64 chars for text 'नाही, मार्ग दोनशे दोन हा 'थांबा कोणता आह...'
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client disconnected: d4243176-8848-4d3a-97ec-778907ab2eeb
+INFO:     127.0.0.1:56307 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Created new session: 9ca2948a-d01a-4556-bf59-8b50116c53c2 [Default Language: mr-IN]
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client connected. Session: 9ca2948a-d01a-4556-bf59-8b50116c53c2
+INFO:     127.0.0.1:56308 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Created new session: 36c11bfb-f035-4713-b5b6-9f47db720665 [Default Language: mr-IN]
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client connected. Session: 36c11bfb-f035-4713-b5b6-9f47db720665
+INFO:     127.0.0.1:56309 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Created new session: 65503857-8bef-4924-a2fb-d5a66d408899 [Default Language: mr-IN]
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client connected. Session: 65503857-8bef-4924-a2fb-d5a66d408899
+INFO:     127.0.0.1:56310 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Created new session: c7440d1a-9bdf-4e81-bb62-ceaee61f874f [Default Language: mr-IN]
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client connected. Session: c7440d1a-9bdf-4e81-bb62-ceaee61f874f
+INFO:     127.0.0.1:56311 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Created new session: 75f6718f-8d70-4e5c-a75b-c021d4d180f9 [Default Language: mr-IN]
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client connected. Session: 75f6718f-8d70-4e5c-a75b-c021d4d180f9
+INFO:     127.0.0.1:56312 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Created new session: 7af2ffc8-3a7d-44e7-b705-1bc00bf66d17 [Default Language: mr-IN]
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client connected. Session: 7af2ffc8-3a7d-44e7-b705-1bc00bf66d17
+INFO:     127.0.0.1:56313 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Created new session: a18a798b-f055-4786-a3ca-5358e0ee950a [Default Language: mr-IN]
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client connected. Session: a18a798b-f055-4786-a3ca-5358e0ee950a
+INFO:     127.0.0.1:56314 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Created new session: 7d0a170e-b930-45f4-8e07-5e576781ef88 [Default Language: mr-IN]
+[2026-11-04 15:09:46] [INFO] [citylinc.ws] WebSocket client connected. Session: 7d0a170e-b930-45f4-8e07-5e576781ef88
+[2026-11-04 15:09:46] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for d4243176-8848-4d3a-97ec-778907ab2eeb: Duration: 17.2s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:46] [INFO] [citylinc.orchestrator] Closed session: d4243176-8848-4d3a-97ec-778907ab2eeb
+[2026-11-04 15:09:46] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=9ca2948a-d01a-4556-bf59-8b50116c53c2 (quota unaffected)
+[2026-11-04 15:09:46] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 9ca2948a-d01a-4556-bf59-8b50116c53c2
+[2026-11-04 15:09:46] [INFO] [citylinc.context] Initialized new transit context for session: 9ca2948a-d01a-4556-bf59-8b50116c53c2
+[2026-11-04 15:09:46] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=36c11bfb-f035-4713-b5b6-9f47db720665 (quota unaffected)
+[2026-11-04 15:09:46] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 36c11bfb-f035-4713-b5b6-9f47db720665
+[2026-11-04 15:09:47] [INFO] [citylinc.context] Initialized new transit context for session: 36c11bfb-f035-4713-b5b6-9f47db720665
+[2026-11-04 15:09:47] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=c7440d1a-9bdf-4e81-bb62-ceaee61f874f (quota unaffected)
+[2026-11-04 15:09:47] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call c7440d1a-9bdf-4e81-bb62-ceaee61f874f
+[2026-11-04 15:09:47] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=a18a798b-f055-4786-a3ca-5358e0ee950a (quota unaffected)
+[2026-11-04 15:09:47] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call a18a798b-f055-4786-a3ca-5358e0ee950a
+[2026-11-04 15:09:47] [INFO] [citylinc.context] Initialized new transit context for session: c7440d1a-9bdf-4e81-bb62-ceaee61f874f
+[2026-11-04 15:09:47] [INFO] [citylinc.context] Initialized new transit context for session: a18a798b-f055-4786-a3ca-5358e0ee950a
+[2026-11-04 15:09:47] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=75f6718f-8d70-4e5c-a75b-c021d4d180f9 (quota unaffected)
+[2026-11-04 15:09:47] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 75f6718f-8d70-4e5c-a75b-c021d4d180f9
+[2026-11-04 15:09:47] [INFO] [citylinc.context] Initialized new transit context for session: 75f6718f-8d70-4e5c-a75b-c021d4d180f9
+[2026-11-04 15:09:48] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 146944 b64 chars for text 'समजले, सुरुवातीचा थांबा 'Nashik Road' नो...'
+[2026-11-04 15:09:48] [INFO] [citylinc.ws] WebSocket client disconnected: 9ca2948a-d01a-4556-bf59-8b50116c53c2
+[2026-11-04 15:09:48] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 115712 b64 chars for text 'समजले, सुरुवातीचा थांबा 'Nashik Road' नो...'
+[2026-11-04 15:09:48] [INFO] [citylinc.ws] WebSocket client disconnected: a18a798b-f055-4786-a3ca-5358e0ee950a
+[2026-11-04 15:09:49] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 9ca2948a-d01a-4556-bf59-8b50116c53c2: Duration: 2.3s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:49] [INFO] [citylinc.orchestrator] Closed session: 9ca2948a-d01a-4556-bf59-8b50116c53c2
+[2026-11-04 15:09:49] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=7d0a170e-b930-45f4-8e07-5e576781ef88 (quota unaffected)
+[2026-11-04 15:09:49] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 7d0a170e-b930-45f4-8e07-5e576781ef88
+[2026-11-04 15:09:49] [INFO] [citylinc.context] Initialized new transit context for session: 7d0a170e-b930-45f4-8e07-5e576781ef88
+[2026-11-04 15:09:49] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 126976 b64 chars for text 'समजले, सुरुवातीचा थांबा 'Nashik Road' नो...'
+[2026-11-04 15:09:49] [INFO] [citylinc.ws] WebSocket client disconnected: 36c11bfb-f035-4713-b5b6-9f47db720665
+[2026-11-04 15:09:49] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 143360 b64 chars for text 'समजले, सुरुवातीचा थांबा 'Nashik Road' नो...'
+[2026-11-04 15:09:49] [INFO] [citylinc.ws] WebSocket client disconnected: c7440d1a-9bdf-4e81-bb62-ceaee61f874f
+[2026-11-04 15:09:49] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for a18a798b-f055-4786-a3ca-5358e0ee950a: Duration: 2.3s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:49] [INFO] [citylinc.orchestrator] Closed session: a18a798b-f055-4786-a3ca-5358e0ee950a
+[2026-11-04 15:09:49] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 114176 b64 chars for text 'समजले, सुरुवातीचा थांबा 'Nashik Road' नो...'
+[2026-11-04 15:09:49] [INFO] [citylinc.ws] WebSocket client disconnected: 75f6718f-8d70-4e5c-a75b-c021d4d180f9
+[2026-11-04 15:09:49] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 36c11bfb-f035-4713-b5b6-9f47db720665: Duration: 2.6s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:49] [INFO] [citylinc.orchestrator] Closed session: 36c11bfb-f035-4713-b5b6-9f47db720665
+[2026-11-04 15:09:49] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for c7440d1a-9bdf-4e81-bb62-ceaee61f874f: Duration: 2.7s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:49] [INFO] [citylinc.orchestrator] Closed session: c7440d1a-9bdf-4e81-bb62-ceaee61f874f
+[2026-11-04 15:09:49] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 75f6718f-8d70-4e5c-a75b-c021d4d180f9: Duration: 2.7s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:49] [INFO] [citylinc.orchestrator] Closed session: 75f6718f-8d70-4e5c-a75b-c021d4d180f9
+[2026-11-04 15:09:50] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=7af2ffc8-3a7d-44e7-b705-1bc00bf66d17 (quota unaffected)
+[2026-11-04 15:09:50] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 7af2ffc8-3a7d-44e7-b705-1bc00bf66d17
+[2026-11-04 15:09:50] [INFO] [citylinc.context] Initialized new transit context for session: 7af2ffc8-3a7d-44e7-b705-1bc00bf66d17
+[2026-11-04 15:09:50] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 108544 b64 chars for text 'समजले, सुरुवातीचा थांबा 'Nashik Road' नो...'
+[2026-11-04 15:09:50] [INFO] [citylinc.ws] WebSocket client disconnected: 7d0a170e-b930-45f4-8e07-5e576781ef88
+[2026-11-04 15:09:50] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 7d0a170e-b930-45f4-8e07-5e576781ef88: Duration: 3.9s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:50] [INFO] [citylinc.orchestrator] Closed session: 7d0a170e-b930-45f4-8e07-5e576781ef88
+[2026-11-04 15:09:51] [WARNING] [citylinc.call_restriction] [CallDuration] Call tel_95144884_1 reached maximum allowed duration of 34s! Enforcing automatic termination.
+[2026-11-04 15:09:51] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for tel_95144884_1. Relying on WebSocket close.
+[2026-11-04 15:09:51] [WARNING] [citylinc.call_restriction] [CallDuration] Call tel_95144884_2 reached maximum allowed duration of 35s! Enforcing automatic termination.
+[2026-11-04 15:09:51] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for tel_95144884_2. Relying on WebSocket close.
+[2026-11-04 15:09:51] [WARNING] [citylinc.call_restriction] [CallDuration] Call tel_95144884_3 reached maximum allowed duration of 35s! Enforcing automatic termination.
+[2026-11-04 15:09:51] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for tel_95144884_3. Relying on WebSocket close.
+[2026-11-04 15:09:51] [INFO] [citylinc.call_restriction] [CallDuration] Call tel_95144884_2 terminated at limit. Duration: 180.1s | Status: terminated
+[2026-11-04 15:09:51] [INFO] [citylinc.call_restriction] [CallDuration] Call tel_95144884_3 terminated at limit. Duration: 179.9s | Status: terminated
+[2026-11-04 15:09:51] [INFO] [citylinc.call_restriction] [CallDuration] Call tel_95144884_1 terminated at limit. Duration: 180.6s | Status: terminated
+[2026-11-04 15:09:51] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 124928 b64 chars for text 'समजले, सुरुवातीचा थांबा 'Nashik Road' नो...'
+[2026-11-04 15:09:51] [INFO] [citylinc.ws] WebSocket client disconnected: 7af2ffc8-3a7d-44e7-b705-1bc00bf66d17
+[2026-11-04 15:09:52] [WARNING] [citylinc.call_restriction] [CallDuration] Call browser_test_932321 reached maximum allowed duration of 36s! Enforcing automatic termination.
+[2026-11-04 15:09:52] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for browser_test_932321. Relying on WebSocket close.
+[2026-11-04 15:09:52] [INFO] [citylinc.call_restriction] [CallDuration] Call browser_test_932321 terminated at limit. Duration: 179.6s | Status: terminated
+[2026-11-04 15:09:52] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=65503857-8bef-4924-a2fb-d5a66d408899 (quota unaffected)
+[2026-11-04 15:09:52] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 65503857-8bef-4924-a2fb-d5a66d408899
+[2026-11-04 15:09:52] [INFO] [citylinc.context] Initialized new transit context for session: 65503857-8bef-4924-a2fb-d5a66d408899
+[2026-11-04 15:09:52] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 7af2ffc8-3a7d-44e7-b705-1bc00bf66d17: Duration: 5.1s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:52] [INFO] [citylinc.orchestrator] Closed session: 7af2ffc8-3a7d-44e7-b705-1bc00bf66d17
+[2026-11-04 15:09:53] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 114176 b64 chars for text 'समजले, सुरुवातीचा थांबा 'Nashik Road' नो...'
+[2026-11-04 15:09:53] [INFO] [citylinc.ws] WebSocket client disconnected: 65503857-8bef-4924-a2fb-d5a66d408899
+[2026-11-04 15:09:53] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 65503857-8bef-4924-a2fb-d5a66d408899: Duration: 7.0s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:53] [INFO] [citylinc.orchestrator] Closed session: 65503857-8bef-4924-a2fb-d5a66d408899
+INFO:     127.0.0.1:56332 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:53] [INFO] [citylinc.orchestrator] Created new session: 921f9797-643a-42a9-8ea3-0fcf11da9806 [Default Language: mr-IN]
+[2026-11-04 15:09:53] [INFO] [citylinc.ws] WebSocket client connected. Session: 921f9797-643a-42a9-8ea3-0fcf11da9806
+[2026-11-04 15:09:53] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=921f9797-643a-42a9-8ea3-0fcf11da9806 (quota unaffected)
+[2026-11-04 15:09:53] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 921f9797-643a-42a9-8ea3-0fcf11da9806
+[2026-11-04 15:09:53] [INFO] [citylinc.context] Initialized new transit context for session: 921f9797-643a-42a9-8ea3-0fcf11da9806
+[2026-11-04 15:09:55] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 108544 b64 chars for text 'नमस्कार! मी सिटीलिंक बस सहाय्यक आहे. मी ...'
+[2026-11-04 15:09:55] [INFO] [citylinc.ws] WebSocket client disconnected: 921f9797-643a-42a9-8ea3-0fcf11da9806
+INFO:     127.0.0.1:56334 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:55] [INFO] [citylinc.orchestrator] Created new session: 3b381b01-6d3f-44da-aa7a-eb3dd65e86cb [Default Language: mr-IN]
+[2026-11-04 15:09:55] [INFO] [citylinc.ws] WebSocket client connected. Session: 3b381b01-6d3f-44da-aa7a-eb3dd65e86cb
+[2026-11-04 15:09:55] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=3b381b01-6d3f-44da-aa7a-eb3dd65e86cb (quota unaffected)
+[2026-11-04 15:09:55] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 3b381b01-6d3f-44da-aa7a-eb3dd65e86cb
+[2026-11-04 15:09:55] [INFO] [citylinc.context] Initialized new transit context for session: 3b381b01-6d3f-44da-aa7a-eb3dd65e86cb
+[2026-11-04 15:09:55] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 921f9797-643a-42a9-8ea3-0fcf11da9806: Duration: 1.6s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:55] [INFO] [citylinc.orchestrator] Closed session: 921f9797-643a-42a9-8ea3-0fcf11da9806
+[2026-11-04 15:09:57] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 114176 b64 chars for text 'नमस्कार! मी सिटीलिंक बस सहाय्यक आहे. मी ...'
+[2026-11-04 15:09:57] [INFO] [citylinc.ws] WebSocket client disconnected: 3b381b01-6d3f-44da-aa7a-eb3dd65e86cb
+INFO:     127.0.0.1:56337 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:57] [INFO] [citylinc.orchestrator] Created new session: 5f1318d7-9c19-4c89-b3b0-fe6bc64ddc13 [Default Language: mr-IN]
+[2026-11-04 15:09:57] [INFO] [citylinc.ws] WebSocket client connected. Session: 5f1318d7-9c19-4c89-b3b0-fe6bc64ddc13
+[2026-11-04 15:09:57] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 3b381b01-6d3f-44da-aa7a-eb3dd65e86cb: Duration: 1.8s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:57] [INFO] [citylinc.orchestrator] Closed session: 3b381b01-6d3f-44da-aa7a-eb3dd65e86cb
+[2026-11-04 15:09:57] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=5f1318d7-9c19-4c89-b3b0-fe6bc64ddc13 (quota unaffected)
+[2026-11-04 15:09:57] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 5f1318d7-9c19-4c89-b3b0-fe6bc64ddc13
+[2026-11-04 15:09:57] [INFO] [citylinc.context] Initialized new transit context for session: 5f1318d7-9c19-4c89-b3b0-fe6bc64ddc13
+[2026-11-04 15:09:58] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 108544 b64 chars for text 'नमस्कार! मी सिटीलिंक बस सहाय्यक आहे. मी ...'
+[2026-11-04 15:09:58] [INFO] [citylinc.ws] WebSocket client disconnected: 5f1318d7-9c19-4c89-b3b0-fe6bc64ddc13
+[2026-11-04 15:09:58] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 5f1318d7-9c19-4c89-b3b0-fe6bc64ddc13: Duration: 1.6s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:09:58] [INFO] [citylinc.orchestrator] Closed session: 5f1318d7-9c19-4c89-b3b0-fe6bc64ddc13
+INFO:     127.0.0.1:56341 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:09:58] [INFO] [citylinc.orchestrator] Created new session: 6f95322e-2ee0-4554-a5bd-91523575e85b [Default Language: mr-IN]
+[2026-11-04 15:09:58] [INFO] [citylinc.ws] WebSocket client connected. Session: 6f95322e-2ee0-4554-a5bd-91523575e85b
+[2026-11-04 15:09:59] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=6f95322e-2ee0-4554-a5bd-91523575e85b (quota unaffected)
+[2026-11-04 15:09:59] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 6f95322e-2ee0-4554-a5bd-91523575e85b
+[2026-11-04 15:09:59] [INFO] [citylinc.context] Initialized new transit context for session: 6f95322e-2ee0-4554-a5bd-91523575e85b
+[2026-11-04 15:10:06] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 551424 b64 chars for text 'Nimani Bus Stand (Panchavati Depot / Kar...'
+[2026-11-04 15:10:06] [INFO] [citylinc.ws] WebSocket client disconnected: 6f95322e-2ee0-4554-a5bd-91523575e85b
+[2026-11-04 15:10:06] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 6f95322e-2ee0-4554-a5bd-91523575e85b: Duration: 7.2s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:10:06] [INFO] [citylinc.orchestrator] Closed session: 6f95322e-2ee0-4554-a5bd-91523575e85b
+INFO:     127.0.0.1:56352 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:10:09] [INFO] [citylinc.orchestrator] Created new session: bc6605bd-ffe9-49b9-8a98-3e657c848cd9 [Default Language: mr-IN]
+[2026-11-04 15:10:09] [INFO] [citylinc.ws] WebSocket client connected. Session: bc6605bd-ffe9-49b9-8a98-3e657c848cd9
+[2026-11-04 15:10:09] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=bc6605bd-ffe9-49b9-8a98-3e657c848cd9 (quota unaffected)
+[2026-11-04 15:10:09] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call bc6605bd-ffe9-49b9-8a98-3e657c848cd9
+[2026-11-04 15:10:09] [INFO] [citylinc.context] Initialized new transit context for session: bc6605bd-ffe9-49b9-8a98-3e657c848cd9
+INFO:     127.0.0.1:56354 - "WebSocket /ws/conversation" [accepted]
+INFO:     connection open
+[2026-11-04 15:10:12] [INFO] [citylinc.orchestrator] Created new session: 93873348-3c96-4f71-bc3d-3663d4879d2c [Default Language: mr-IN]
+[2026-11-04 15:10:12] [INFO] [citylinc.ws] WebSocket client connected. Session: 93873348-3c96-4f71-bc3d-3663d4879d2c
+[2026-11-04 15:10:12] [INFO] [citylinc.call_restriction] [RateLimit] Browser session CONNECTED: id=93873348-3c96-4f71-bc3d-3663d4879d2c (quota unaffected)
+[2026-11-04 15:10:12] [INFO] [citylinc.call_restriction] [CallDuration] Scheduled 180s timeout (graceful warning at 160s) for call 93873348-3c96-4f71-bc3d-3663d4879d2c
+[2026-11-04 15:10:12] [INFO] [citylinc.ws] WebSocket client disconnected: 93873348-3c96-4f71-bc3d-3663d4879d2c
+[2026-11-04 15:10:12] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for 93873348-3c96-4f71-bc3d-3663d4879d2c: Duration: 0.1s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:10:12] [INFO] [citylinc.orchestrator] Closed session: 93873348-3c96-4f71-bc3d-3663d4879d2c
+INFO:     127.0.0.1:56355 - "GET /health HTTP/1.1" 200 OK
+[2026-11-04 15:10:15] [INFO] [citylinc.sarvam.tts] Synthesized TTS audio: 495104 b64 chars for text 'Nashik Road ते Cbs दरम्यान थेट बस उपलब्ध...'
+[2026-11-04 15:10:15] [INFO] [citylinc.call_restriction] [CallDuration] Disconnect registered (async) for bc6605bd-ffe9-49b9-8a98-3e657c848cd9: Duration: 5.8s | Reason: client_disconnect | Status: terminated
+[2026-11-04 15:10:15] [INFO] [citylinc.orchestrator] Closed session: bc6605bd-ffe9-49b9-8a98-3e657c848cd9
+[2026-11-04 15:10:35] [WARNING] [citylinc.call_restriction] [CallDuration] Call test_ws_1793785056755 reached maximum allowed duration of 80s! Enforcing automatic termination.
+[2026-11-04 15:10:35] [WARNING] [citylinc.telephony.exotel] [ExotelClient] Exotel REST API credentials not configured (EXOTEL_ACCOUNT_SID/EXOTEL_API_KEY). Cannot send outbound hangup to carrier for test_ws_1793785056755. Relying on WebSocket close.
+INFO:     Shutting down
+[2026-11-04 15:10:36] [INFO] [citylinc.call_restriction] [CallDuration] Call test_ws_1793785056755 terminated at limit. Duration: 179.2s | Status: terminated
+INFO:     Waiting for application shutdown.
+[2026-11-04 15:10:36] [INFO] [citylinc] Shutting down CityLinc Multilingual Voice Agent
+[2026-11-04 15:10:36] [INFO] [citylinc] [Shutdown] Disposed database async engine.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [21300]

@@ -55,6 +55,18 @@ class CityLincFareService:
         (62.0, 90, 45),
     ]
 
+    async def load_from_database(self) -> bool:
+        """Loads and updates tariff slabs from Supabase PostgreSQL."""
+        try:
+            from backend.app.repositories.fare_repository import fare_repository
+            slabs = await fare_repository.get_tariff_slabs()
+            if slabs:
+                self.TARIFF_SLABS = slabs
+                return True
+        except Exception:
+            pass
+        return False
+
     def compute_stage_fare(self, distance_km: float, is_child: bool = False) -> int:
         """
         Computes the single-ticket adult or child fare for a single bus boarding based on distance.

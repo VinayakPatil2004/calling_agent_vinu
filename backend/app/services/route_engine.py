@@ -35,8 +35,11 @@ DEV_AFFIXES = [
 # Generic transit tokens that must NOT trigger singleton fallback station matching
 GENERIC_TRANSIT_TOKENS = {
     "circle", "stand", "stop", "phata", "fata", "road", "corner", "chowk", "chauk",
-    "nagar", "depot", "station", "bridge", "point", "gate",
-    "सर्कल", "रोड", "स्टॉप", "थांबा", "फाटा", "नाका", "चौक", "नगर", "डेपो", "स्टेशन", "पॉइंट"
+    "nagar", "depot", "station", "bridge", "point", "gate", "bus", "buses", "route",
+    "where", "ticket", "pass", "stops",
+    "सर्कल", "रोड", "स्टॉप", "थांबा", "फाटा", "नाका", "चौक", "नगर", "डेपो", "स्टेशन", "पॉइंट",
+    "बस", "गाडी", "गाड्या", "बसेस", "रूट", "मार्ग", "कुठे", "कहाँ", "तिकीट", "तिकिट", "किराया",
+    "पास", "स्थानक", "थांबे"
 }
 
 # Major Transit Interchanges in Nashik for 1-Transfer routing
@@ -315,6 +318,15 @@ class TransitRouteEngine:
         Prevents generic false matches (such as matching 'police station' when user says 'station').
         """
         clean_q = self.clean_place_token(place_query)
+        if clean_q.lower() in GENERIC_TRANSIT_TOKENS:
+            return ResolvedPlace(
+                query_text=place_query,
+                canonical_name=clean_q,
+                display_name=clean_q.title(),
+                matched_station_ids=[],
+                sample_stops=[],
+                is_ambiguous=False
+            )
         matched_sids: Set[int] = set()
         canonical_name = clean_q
         display_name = clean_q.title()

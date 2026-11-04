@@ -68,6 +68,7 @@ class Settings:
     EXOTEL_API_TOKEN: str = os.getenv("EXOTEL_API_TOKEN", "").strip()
     EXOTEL_SUBDOMAIN: str = os.getenv("EXOTEL_SUBDOMAIN", "api.exotel.com").strip()
     DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
+    DIRECT_URL: str = os.getenv("DIRECT_URL", "").strip()
     CALL_RECORDS_DB_PATH: Path = ROOT_DIR / "data" / "call_records.db"
     
     @property

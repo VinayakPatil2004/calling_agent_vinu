@@ -36,6 +36,11 @@ class MultilingualDetector:
             "तुम्हाला", "माहिती", "सवलत", "तिकिट", "दर", "भाडे", "थांबा", "मार्ग", "वेळ",
             "येईल", "जाईल", "करतो", "करते", "करा", "होय", "बघा", "पाहिजे", "करायचे", "सुटेल",
             "गाडी", "सिटिलिंक", "सिटीलिंक", "विद्यार्थी", "आणि", "किंवा",
+            # Conversational Marathi pronouns, adverbs, and verbs
+            "मी", "आता", "फक्त", "तिकडे", "इकडे", "चाललंय", "चाललय", "कसे आहात", "कस काय",
+            "का", "ना", "नको", "तेव्हा", "बघ", "घ्या", "सांग", "बोल", "बोला", "सगळं", "छान",
+            "विचारू", "विचारतो", "निघणार", "पडताळतो", "तपासून", "विसरलो", "विसरली", "हरवले",
+            "हरवला", "हरवली", "तक्रार", "अपंग", "दिव्यांग",
             # Additional Marathi verbal inflections & future forms
             "पासून", "पासुन", "कडे", "जायचं", "जायचे", "जायाचे", "करायचं", "द्यायचं", "द्यायचे",
             "देतील", "देऊ", "देणार", "करतील", "करू", "करणार", "जातील", "जाऊ", "जाणार",
@@ -200,18 +205,32 @@ class MultilingualDetector:
                 hi_hits += 2
 
             # Distinguish strong grammatical differentiators:
-            # "आहे" / "आहेत" / "नाही" -> Strictly Marathi
-            # "है" / "हैं" / "नहीं" -> Strictly Hindi
-            if any(w in clean_text for w in ["आहे", "आहेत", "नाही", "नाहीये", "कधी", "कुठे", "वरून", "साठी", "पासून", "पासुन", "जायचं", "जायचे", "देतील", "करतील"]):
-                mr_hits += 3
-            if any(w in clean_text for w in ["है", "हैं", "नहीं", "कब", "कहाँ", "से", "बताइए", "चाहिए", "देंगे", "करेंगे", "जाएंगे", "सकते", "सकता", "सकती"]):
-                hi_hits += 3
+            # "आहे" / "आहेत" / "नाही" / "मला" / "मी" / "चाललंय" -> Strictly Marathi
+            # "है" / "हैं" / "नहीं" / "मुझे" / "बताइए" -> Strictly Hindi
+            if any(w in clean_text for w in [
+                "आहे", "आहेत", "नाही", "नाहीये", "कधी", "कुठे", "वरून", "साठी", "पासून", "पासुन",
+                "जायचं", "जायचे", "देतील", "करतील", "मला", "मी", "आता", "तिकडे", "चाललंय", "कस काय",
+                "काय चाललंय", "कसे आहात", "सांगा", "सांग", "पाहिजे", "विसरलो", "विसरली", "हरवले"
+            ]):
+                mr_hits += 4
+            if any(w in clean_text for w in [
+                "है", "हैं", "नहीं", "कब", "कहाँ", "से", "बताइए", "चाहिए", "देंगे", "करेंगे",
+                "जाएंगे", "सकते", "सकता", "सकती", "मुझे", "बताओ", "छूट", "कीजिए"
+            ]):
+                hi_hits += 4
 
-            # Acoustic STT weighting
-            if stt_language == "mr-IN":
+            # Active context language continuity weighting:
+            # Prevent single ambiguous word or noisy STT acoustic label from flipping Marathi to Hindi
+            if context_language == "mr-IN" and hi_hits == 0:
                 mr_hits += 2
-            elif stt_language == "hi-IN":
+            elif context_language == "hi-IN" and mr_hits == 0:
                 hi_hits += 2
+
+            # Acoustic STT weighting (only as weak tie-breaker)
+            if stt_language == "mr-IN":
+                mr_hits += 1
+            elif stt_language == "hi-IN":
+                hi_hits += 1
 
             if mr_hits > hi_hits:
                 conf = min(0.98, 0.75 + (mr_hits - hi_hits) * 0.1)

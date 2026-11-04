@@ -90,13 +90,13 @@ async def inbound_call_webhook(
         }
 
     # Pre-connection check against daily limit of 3 calls
-    check_result = call_restriction_service.check_daily_call_limit(raw_caller)
+    check_result = await call_restriction_service.check_daily_call_limit_async(raw_caller)
 
     # Log incoming attempt in audit history without incrementing count
     if check_result.normalized_phone:
         from backend.app.services.phone_normalizer import hash_phone_number
         from backend.app.services.timezone_utils import get_ist_business_date
-        call_restriction_service.storage.record_incoming_attempt(
+        await call_restriction_service.record_incoming_attempt_async(
             provider_call_id=provider_call_id,
             caller_hash=hash_phone_number(check_result.normalized_phone),
             caller_masked=check_result.masked_phone or "",
@@ -232,7 +232,7 @@ async def check_caller_usage(phone: str):
     """
     Informational endpoint to inspect daily call usage and remaining quota for a caller.
     """
-    check = call_restriction_service.check_daily_call_limit(phone)
+    check = await call_restriction_service.check_daily_call_limit_async(phone)
     return {
         "caller": check.masked_phone,
         "is_valid": check.status != "invalid_caller",

@@ -27,12 +27,27 @@ async def lifespan(app: FastAPI):
     logger.info(f"Supported Languages: {', '.join(settings.SUPPORTED_LANGUAGES)}")
     logger.info(f"STT Model: {settings.SARVAM_STT_MODEL} | TTS Model: {settings.SARVAM_TTS_MODEL}")
     logger.info(f"Sarvam API Key Configured: {settings.has_sarvam_key}")
+    try:
+        db_loaded = await knowledge_service.load_from_database()
+        if db_loaded:
+            logger.info("[Startup] CityLinc Knowledge successfully primed from Supabase PostgreSQL.")
+        else:
+            logger.warning("[Startup] Supabase load returned empty, using local dataset fallback.")
+    except Exception as e:
+        logger.warning(f"[Startup] Supabase priming error (using local dataset fallback): {e}")
+
     logger.info(f"CityLinc Knowledge Loaded: {len(knowledge_service.timetables)} timetable trips across {len(knowledge_service.routes_by_id)} route records ({len(knowledge_service.known_rnos)} unique route numbers), {len(knowledge_service.unique_station_ids)} stations.")
-    recovered_calls = call_restriction_service.recover_active_call_timeouts()
+    recovered_calls = await call_restriction_service.recover_active_call_timeouts_async()
     logger.info(f"Phase 4.5 Call Restriction Service: Max {settings.MAX_CONNECTED_CALLS_PER_DAY} calls/day (IST), {settings.MAX_CALL_DURATION_SECONDS}s max duration | Recovered {recovered_calls} active calls.")
     logger.info("=" * 60)
     yield
     logger.info(f"Shutting down {settings.PROJECT_NAME}")
+    try:
+        from backend.app.database.session import dispose_engine
+        await dispose_engine()
+        logger.info("[Shutdown] Disposed database async engine.")
+    except Exception as de:
+        logger.debug(f"[Shutdown] Engine disposal notice: {de}")
 
 app = FastAPI(
     title=settings.PROJECT_NAME,

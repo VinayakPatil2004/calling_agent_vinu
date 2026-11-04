@@ -1,6 +1,6 @@
 """
 Audio Codec and Resampling Utilities for VoiceLink / Exotel Telephony.
-Handles ITU-T G.711 A-law (PCMA) encoding/decoding and 8kHz <-> 16kHz sample rate conversion.
+Handles ITU-T G.711 A-law (PCMA) encoding/decoding, linear PCM chunking, and 8kHz <-> 16kHz sample rate conversion.
 High performance, zero-dependency implementation using precomputed lookup tables.
 """
 import io
@@ -91,7 +91,8 @@ def resample_8k_to_16k(pcm8k_bytes: bytes) -> bytes:
     count = len(pcm8k_bytes) // 2
     if count == 0:
         return b""
-    samples = struct.unpack(f"<{count}h", pcm8k_bytes)
+    usable = pcm8k_bytes[:count * 2]
+    samples = struct.unpack(f"<{count}h", usable)
     out = []
     for i in range(count - 1):
         s0 = samples[i]
@@ -109,7 +110,8 @@ def resample_16k_to_8k(pcm16k_bytes: bytes) -> bytes:
     count = len(pcm16k_bytes) // 2
     if count < 2:
         return b""
-    samples = struct.unpack(f"<{count}h", pcm16k_bytes)
+    usable = pcm16k_bytes[:count * 2]
+    samples = struct.unpack(f"<{count}h", usable)
     out = [(samples[i] + samples[i + 1]) // 2 for i in range(0, count - 1, 2)]
     return struct.pack(f"<{len(out)}h", *out)
 
@@ -157,3 +159,30 @@ def chunk_pcma(pcma_bytes: bytes, chunk_size: int = 320) -> List[bytes]:
         chunks.append(chunk)
     return chunks
 
+
+def chunk_linear_pcm(pcm_bytes: bytes, chunk_size: int = 3200) -> List[bytes]:
+    """
+    Splits 16-bit linear PCM audio bytes into uniform chunks for Exotel Voicebot streaming.
+    Exotel requires chunk sizes to be at least 3.2 KB and multiples of 320 bytes (e.g. 3,200 bytes = 100ms of 8kHz 16-bit audio).
+    """
+    if not pcm_bytes:
+        return []
+    chunks = []
+    total_len = len(pcm_bytes)
+    for i in range(0, total_len, chunk_size):
+        chunk = pcm_bytes[i:i + chunk_size]
+        remainder = len(chunk) % 320
+        if remainder != 0:
+            chunk = chunk + (b"\x00" * (320 - remainder))
+        chunks.append(chunk)
+    return chunks
+
+
+def calculate_pcm_rms(pcm_bytes: bytes) -> float:
+    """Calculates Root-Mean-Square (RMS) amplitude energy of 16-bit signed PCM audio."""
+    count = len(pcm_bytes) // 2
+    if count == 0:
+        return 0.0
+    samples = struct.unpack(f"<{count}h", pcm_bytes)
+    sum_sq = sum(s * s for s in samples)
+    return (sum_sq / count) ** 0.5

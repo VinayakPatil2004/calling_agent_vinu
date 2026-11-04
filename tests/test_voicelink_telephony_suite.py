@@ -325,8 +325,13 @@ async def test_12_and_13_provider_hangup_and_180s_timeout():
         # Reschedule short timeout of 0.15s to simulate 180s expiration
         call_restriction_service.schedule_call_timeout(call_id, timeout_seconds=0.15)
 
-        # Wait for timeout to fire
-        await asyncio.sleep(0.25)
+        # Wait for timeout to fire and storage update to commit
+        for _ in range(25):
+            await asyncio.sleep(0.1)
+            if hangup_called_with == call_id:
+                rec = call_restriction_service.storage.get_call_record(call_id)
+                if rec and rec.get("status") == "timeout":
+                    break
 
         # Verify carrier hangup was invoked
         assert hangup_called_with == call_id

@@ -81,7 +81,8 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
     # Check caller phone if provided for call limit and duration restrictions
     caller_phone = websocket.query_params.get("caller_id") or websocket.query_params.get("phone") or websocket.headers.get("x-caller-id")
-    effective_phone = caller_phone or f"+9199990{abs(hash(session.session_id)) % 100000:05d}"
+    effective_channel = "telephony" if caller_phone else "browser"
+    effective_phone = caller_phone  # Never use synthetic phone numbers for browser sessions!
     call_registered = False
     call_start_time = time.time()
     warning_sent = False
@@ -179,7 +180,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
     # Daily call limit validation if explicit phone provided
     if caller_phone:
-        check = call_restriction_service.check_daily_call_limit(caller_phone)
+        check = await call_restriction_service.check_daily_call_limit_async(caller_phone)
         if not check.allowed:
             logger.warning(f"WebSocket caller {caller_phone} exceeded daily limit ({check.connected_count}/{settings.MAX_CONNECTED_CALLS_PER_DAY})")
             await safe_send_json({
@@ -195,6 +196,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
     reg = await call_restriction_service.register_connected_call(
         provider_call_id=session.session_id,
         caller_phone=effective_phone,
+        channel=effective_channel,
         on_timeout_callback=_enforce_ws_timeout,
         on_warning_callback=_send_graceful_closing_warning,
         warning_lead_seconds=20
@@ -686,7 +688,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
         if call_registered:
             try:
                 from backend.app.services.call_restriction_service import call_restriction_service
-                call_restriction_service.register_call_disconnect(
+                await call_restriction_service.register_call_disconnect_async(
                     provider_call_id=session.session_id,
                     termination_reason="client_disconnect"
                 )

@@ -191,6 +191,93 @@ class CityLincKnowledgeService:
         except Exception as e:
             logger.error(f"Error loading complete CityLinc knowledge base: {e}", exc_info=True)
 
+    async def load_from_database(self, session: Optional[Any] = None) -> bool:
+        """
+        Loads and indexes transit network and bus passes directly from Supabase PostgreSQL.
+        Re-indexes all 315 routes, 12,909 stops, 3,547 timetable trips, and fare passes.
+        """
+        try:
+            from backend.app.repositories.transit_repository import transit_repository
+            from backend.app.repositories.fare_repository import fare_repository
+
+            catalog = await transit_repository.load_transit_catalog(session=session)
+            routes = catalog.get("routes", [])
+            if not routes:
+                logger.warning("[CityLincKnowledge] No routes returned from Supabase transit catalog.")
+                return False
+
+            self.routes = routes
+            self.routes_by_id.clear()
+            self.routes_by_number.clear()
+            self.stops_by_route.clear()
+            self.stops_by_route_id.clear()
+            self.inverted_stop_index.clear()
+            self.timetables.clear()
+            self.trips_by_route_id.clear()
+            self.unique_station_ids.clear()
+            self.unique_station_names.clear()
+            self.known_rnos.clear()
+
+            for r in self.routes:
+                rid = r.get("routeid")
+                rno = str(r.get("rno", "")).strip().upper()
+
+                if rid is not None:
+                    self.routes_by_id[int(rid)] = r
+
+                if rno:
+                    self.known_rnos.add(rno)
+                    if rno not in self.routes_by_number:
+                        self.routes_by_number[rno] = []
+                    self.routes_by_number[rno].append(r)
+
+                stops = r.get("stops", [])
+                if rid is not None:
+                    self.stops_by_route_id[int(rid)] = stops
+
+                stop_names = []
+                for s in stops:
+                    sid = s.get("stationid")
+                    if sid:
+                        self.unique_station_ids.add(int(sid))
+                    sname = (s.get("stationname") or s.get("displayname") or "").strip()
+                    if sname:
+                        stop_names.append(sname)
+                        self.unique_station_names.add(sname)
+                        clean_sname = self.clean_stop_name(sname)
+                        if clean_sname not in self.inverted_stop_index:
+                            self.inverted_stop_index[clean_sname] = set()
+                        if rno:
+                            self.inverted_stop_index[clean_sname].add(rno)
+
+                if rno and rno not in self.stops_by_route:
+                    self.stops_by_route[rno] = stop_names
+
+                trips = r.get("timetable", [])
+                if rid is not None:
+                    self.trips_by_route_id[int(rid)] = trips
+
+                for trip in trips:
+                    if "rno" not in trip and rno:
+                        trip["rno"] = rno
+                    if "routeid" not in trip and rid is not None:
+                        trip["routeid"] = rid
+                    self.timetables.append(trip)
+
+            passes_dict = await fare_repository.get_bus_passes_dict(session=session)
+            if passes_dict:
+                self.bus_passes = passes_dict
+
+            logger.info(
+                f"[CityLincKnowledge] Loaded from Supabase PostgreSQL: {len(self.routes)} route records, "
+                f"{len(self.known_rnos)} unique route numbers, {len(self.timetables)} timetable trips, "
+                f"{len(self.unique_station_ids)} unique stations, {len(self.bus_passes)} pass categories."
+            )
+            return True
+        except Exception as e:
+            logger.error(f"[CityLincKnowledge] Failed to load from Supabase: {e}", exc_info=True)
+            return False
+
     def clean_stop_name(self, sname: str) -> str:
         """Cleans stop names by lowercasing and stripping direction/bracket annotations."""
         clean = re.sub(r'\s*\([ud]\)\s*', '', sname, flags=re.IGNORECASE)
