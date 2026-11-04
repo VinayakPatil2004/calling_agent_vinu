@@ -58,6 +58,7 @@ class TelephonyVADState:
         self.preroll_buffer_16k: bytearray = bytearray()
         self.last_interrupt_time: float = 0.0
         self.playback_start_time: float = 0.0
+        self.playback_last_chunk_time: float = 0.0
         self.recent_outbound_history: List[Tuple[float, float]] = []  # (timestamp, rms)
         self.inbound_frame_count: int = 0
 
@@ -86,15 +87,18 @@ class TelephonyVAD:
         self.PLAYBACK_GUARD_SEC = 0.220    # 220ms grace window at start of bot speech
         self.INTERRUPT_COOLDOWN_SEC = 0.400 # 400ms cooldown after an interruption
         self.REQUIRED_BARGEIN_CONSECUTIVE_FRAMES = 3  # 3 frames (~120ms of 40ms audio)
-        self.SILENCE_FRAMES_ENDPOINT = 14  # ~450-550ms trailing silence for utterance completion
+        self.SILENCE_DURATION_ENDPOINT_SEC = 0.440  # 440ms authoritative trailing silence duration
 
     def record_playback_start(self, state: TelephonyVADState) -> None:
         """Records the timestamp when bot playback began."""
-        state.playback_start_time = time.time()
+        now = time.time()
+        state.playback_start_time = now
+        state.playback_last_chunk_time = now
 
     def record_outbound_chunk(self, state: TelephonyVADState, outbound_pcm8k: bytes) -> None:
         """Tracks the energy envelope of outbound chunks sent to Exotel."""
         now = time.time()
+        state.playback_last_chunk_time = now
         rms = calculate_pcm_rms(outbound_pcm8k)
         state.recent_outbound_history.append((now, rms))
         # Keep only the last 0.8 seconds (covers carrier round-trip delay window)
@@ -179,7 +183,9 @@ class TelephonyVAD:
             state.noise_floor = max(15.0, min(220.0, state.noise_floor))
 
         # Acoustic echo estimation based on recent outbound TTS playout
-        outbound_peak_rms = self._get_recent_outbound_rms(state) if is_bot_speaking else 0.0
+        # Applies during active bot speech and across the carrier acoustic playback tail (200ms)
+        has_recent_playback = is_bot_speaking or (now - state.playback_last_chunk_time) < 0.200
+        outbound_peak_rms = self._get_recent_outbound_rms(state) if has_recent_playback else 0.0
         echo_floor = min(self.MAX_ECHO_FLOOR, outbound_peak_rms * self.ECHO_COUPLING_FACTOR)
 
         # Compute dynamic threshold
@@ -257,11 +263,9 @@ class TelephonyVAD:
                 if state.speech_active:
                     state.consecutive_silence_frames += 1
                     state.accumulated_silence_sec += frame_duration_sec
-                    # Complete utterance when trailing silence reaches ~440-550ms
-                    if (
-                        state.consecutive_silence_frames >= self.SILENCE_FRAMES_ENDPOINT
-                        or state.accumulated_silence_sec >= 0.440
-                    ):
+                    # Complete utterance strictly when accumulated trailing silence reaches configured duration (e.g. 0.440s)
+                    # Natural 200ms and 300ms inter-word pauses are safely preserved
+                    if state.accumulated_silence_sec >= (self.SILENCE_DURATION_ENDPOINT_SEC - 0.005):
                         is_utterance_complete = True
                         state.speech_active = False
                         state.consecutive_silence_frames = 0

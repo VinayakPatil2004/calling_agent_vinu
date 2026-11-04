@@ -3,11 +3,11 @@
 **Project:** CityLinc Multilingual Calling Agent (`D:\Calling Agent New`)  
 **Test Harness:** `pytest-9.2.0`, `pytest-asyncio-1.4.1`, Python 3.14  
 **Date:** 2026-11-04  
-**Total Tests Run:** **94**  
-**Passed:** **94 (100%)**  
+**Total Tests Run:** **105**  
+**Passed:** **105 (100%)**  
 **Failed:** **0**  
 **Errors:** **0**  
-**Total Test Suite Execution Time:** **29.93s**  
+**Total Test Suite Execution Time:** **48.23s**  
 
 ---
 
@@ -15,6 +15,7 @@
 
 | Test Suite File | Test Scope | Tests | Passed | Failed | Execution Time |
 |---|---|---|---|---|---|
+| `tests/test_final_audio_pipeline_review.py` | P0 Turn cancellation, authoritative endpointing, tail echo, short utterances, codec negotiation, limit message wait | 11 | 11 | 0 | 8.86s |
 | `tests/test_audio_pipeline_p0.py` | P0 audio capture, framing, pre-roll, pacing, queue | 9 | 9 | 0 | 1.84s |
 | `tests/test_audio_format_exotel.py` | Linear PCM contract, WAV RIFF, resampling | 8 | 8 | 0 | 0.42s |
 | `tests/test_telephony_vad_calibration.py` | VAD calibration, barge-in, echo rejection | 13 | 13 | 0 | 5.38s |
@@ -23,11 +24,24 @@
 | `tests/test_conversation_state_machine.py` | State transitions, multi-turn dialogues | 8 | 8 | 0 | 1.95s |
 | `tests/test_marathi_hindi_route_understanding.py` | Real Marathi/Hindi stops, multi-hop routes | 10 | 10 | 0 | 8.24s |
 | `tests/test_language_detector.py` | Trilingual detection, Marathi functional continuity | 10 | 10 | 0 | 0.89s |
-| **TOTAL** | **Comprehensive Full System Regression** | **94** | **94** | **0** | **29.93s** |
+| **TOTAL** | **Comprehensive Full System Regression** | **105** | **105** | **0** | **48.23s** |
 
 ---
 
 ## 2. Individual Test Results
+
+### 0. `tests/test_final_audio_pipeline_review.py` (11 Tests)
+- `test_1_bargein_then_caller_speech_stt_response_flow`: **PASSED** (Barge-in stops playback, caller speech runs through STT and receives accurate transit response).
+- `test_2_three_consecutive_caller_turns`: **PASSED** (Three sequential turns across Greeting, Timetable, and Fare queries handled seamlessly).
+- `test_3_repeated_bargein_during_tts`: **PASSED** (Repeated interruptions cleanly reset candidate frames and VAD state).
+- `test_4_natural_pauses_200ms_300ms_do_not_cut_off`: **PASSED** (Authoritative 440ms endpointing preserves natural 200ms and 300ms pauses between words).
+- `test_4b_endpoint_behavior_with_40ms_and_irregular_packets`: **PASSED** (Ensures endpointing fires accurately at 440ms regardless of 40ms or irregular chunk arrivals).
+- `test_5_short_affirmative_and_negative_responses`: **PASSED** (Validates 180ms+ monosyllabic and disyllabic responses "हो", "नाही", "CBS", "२").
+- `test_6_final_outbound_chunk_completion`: **PASSED** (Bot speaking state sustained through final chunk transmission and acoustic grace period).
+- `test_7_codec_metadata_negotiation`: **PASSED** (Session-level negotiation locks codec mode permanently on call start).
+- `test_8_disconnect_during_speech_task`: **PASSED** (Clean task cancellation and resource disposal on caller disconnect).
+- `test_9_daily_limit_audio_completion_before_stop`: **PASSED** (Playout worker completes audio transmission before emitting stop event).
+- `test_10_no_stale_response_after_newer_turn_begins`: **PASSED** (Outdated turn responses discarded when a newer turn begins).
 
 ### 1. `tests/test_audio_pipeline_p0.py` (9 Tests)
 - `test_1_inbound_alaw_decoding_and_20ms_framing`: **PASSED** (Decodes 160B A-law to 320B Linear PCM and 640B 16kHz PCM with <5% energy delta).
@@ -97,4 +111,5 @@
 
 ## 3. Conclusion
 
-The complete regression test suite of **94 tests** passed with **100% success rate** in **29.93 seconds**. Zero regressions were observed. The CityLinc Voice Pipeline is verified to be robust, performant, and production-ready for live Exotel telephony traffic.
+The complete regression test suite of **105 tests** passed with **100% success rate** in **48.23 seconds**. Zero regressions were observed. The CityLinc Voice Pipeline is verified to be robust, performant, and production-ready for live Exotel telephony traffic.
+

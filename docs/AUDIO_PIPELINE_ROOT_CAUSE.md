@@ -102,6 +102,73 @@ Corrupted RMS, ZCR, Crest Factor          High-Entropy Garbled Audio sent to STT
 
 ---
 
+### Defect 6: Shared Playback Cancellation Flag Cancelling New Caller Turn Processing (P0)
+
+#### Mechanism:
+- A single global `playback_cancelled_event` was previously shared between the outbound playout worker and the incoming speech task `_process_caller_speech()`.
+- When barge-in fired, `_cancel_current_playback()` set `playback_cancelled_event.set()` to immediately halt the active outbound TTS playout.
+- However, when the caller finished speaking and `_process_caller_speech()` commenced for the *new* turn, its entry guard checked:
+  ```python
+  if playback_cancelled_event.is_set():
+      logger.info("Discarding speech processing because playback was cancelled")
+      return
+  ```
+- Because `playback_cancelled_event` was only cleared inside `_start_playback()` (after STT, dialogue processing, and TTS synthesis had finished), the new caller turn was prematurely aborted before STT even began!
+- This caused entire caller turns following an interruption to be completely dropped, creating the illusion of a frozen or unresponsive agent.
+
+---
+
+### Defect 7: Contradictory Silence Frame Count vs. Duration Endpointing (P0)
+
+#### Mechanism:
+- Telephony VAD endpointing checked:
+  ```python
+  if state.consecutive_silence_frames >= 14 or state.accumulated_silence_sec >= 0.440:
+  ```
+- With 20ms frames, `consecutive_silence_frames >= 14` evaluated to `14 * 0.020 = 280ms`.
+- Even though the duration threshold was configured for 440ms, the `or` condition triggered endpointing at 280ms whenever 20ms frames were processed.
+- Natural speech inter-word pauses (typically 200–350ms in spoken Marathi and Hindi) prematurely triggered endpointing, fragmenting compound sentences into truncated fragments.
+
+---
+
+### Defect 8: Premature `is_bot_speaking` Reset & Carrier Playback Tail Echo (P0)
+
+#### Mechanism:
+- `is_bot_speaking` was reset to `False` as soon as the playout queue popped the last audio chunk:
+  ```python
+  if playback_queue.empty():
+      is_bot_speaking = False
+  ```
+- However, transmitting the last chunk to Exotel does not mean the user has finished hearing it. The last 20ms chunk must be transmitted, travel over the network, buffer in Exotel's media bridge, and play out through the caller's handset speaker (adding 50–100ms of carrier acoustic latency).
+- Resetting `is_bot_speaking` prematurely caused the tail acoustic echo of the bot's own voice reflecting from the caller's earpiece/microphone to be evaluated by VAD as caller speech with high sensitivity, triggering an immediate false barge-in or self-interruption loop.
+
+---
+
+### Defect 9: High Minimum Utterance Floor Discarding Short Affirmative/Negative Answers (P1)
+
+#### Mechanism:
+- The utterance length gate required `len(utterance_pcm16k) >= 12,800` bytes (400ms at 16kHz 16-bit mono).
+- Short monosyllabic and disyllabic responses in Marathi and Hindi (e.g. "हो" [yes], "नाही" [no], "ना" [no], "हं" [uh-huh], "२" [two], "CBS") often last between 200ms and 360ms.
+- All such short, valid responses were discarded by the 400ms floor, causing the agent to ask the user to repeat themselves or fail to confirm options.
+
+---
+
+### Defect 10: Per-Packet Heuristic Codec Sniffing Inducing Decoding Flips (P1)
+
+#### Mechanism:
+- The inbound codec was previously guessed per-packet based on byte lengths (e.g., if length was 160 vs 320), switching between A-law and linear PCM mid-stream if Exotel sent variable batch sizes.
+- This resulted in packet corruption whenever a linear PCM unit test sent 160-byte packets or Exotel sent 320-byte multi-frame A-law bursts.
+
+---
+
+### Defect 11: Playout Worker Abandoning Audio on Call Termination & Daily Limit (P1)
+
+#### Mechanism:
+- When a caller reached their daily call limit (3 calls/day), the route queued the farewell warning and immediately executed `await websocket.send_text(json.dumps({"event": "stop"}))` and closed the socket.
+- The outbound playout queue was discarded before Exotel had time to receive and play out the warning message, causing callers to hear an abrupt hangup without explanation.
+
+---
+
 ## 3. Summary of Root Causes and Impact
 
 | # | Root Cause | Immediate Symptom | Impact Level |
@@ -111,3 +178,11 @@ Corrupted RMS, ZCR, Crest Factor          High-Entropy Garbled Audio sent to STT
 | 3 | Lack of pre-roll ring buffer during silence | First syllable clipped ("ंचवटी" instead of "पंचवटी") | P0 Critical |
 | 4 | Fixed-frame silence endpointing (280ms) | Utterance truncated mid-sentence during natural pauses | P0 Critical |
 | 5 | Competing playout tasks & sleep timer drift | Playback stutter, restart loops, stale responses | P0 Critical |
+| 6 | Shared playback cancellation flag killing caller turn | New turns discarded following barge-in, bot unresponsiveness | P0 Critical |
+| 7 | Contradictory `or` condition in silence endpointing | 280ms cut-off overriding intended 440ms endpointing | P0 Critical |
+| 8 | Premature `is_bot_speaking` reset before acoustic tail | Self-interruption and false barge-in from bot audio tail | P0 Critical |
+| 9 | 400ms minimum utterance floor | Short answers ("हो", "नाही", "२", "CBS") discarded | P1 High |
+| 10 | Per-packet heuristic codec guessing | Mid-stream codec corruption on variable packet lengths | P1 High |
+| 11 | Playout queue aborted on daily limit / hangup | Call disconnected before warning message played | P1 High |
+
+

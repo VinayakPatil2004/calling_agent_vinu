@@ -295,3 +295,4 @@ def test_9_websocket_full_session_alaw_pipeline():
 
         # Send stop event
         ws.send_json({"event": "stop", "stream_sid": stream_id})
+

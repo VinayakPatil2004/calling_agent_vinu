@@ -101,3 +101,4 @@ Benchmarked over 50 consecutive 20ms frames (1.000s continuous playback stream):
 | **Sarvam TTS (`bulbul:v3`)** | 400 | 580 | 780 | Cloud network API round-trip |
 | **Audio Downsample & A-law Packetization** | 5.0 | 6.8 | 10.0 | LUT-accelerated conversion |
 | **Time to First Packet (TTFP)** | **1,296** | **1,679** | **2,146** | **Total end-to-end response time** |
+
