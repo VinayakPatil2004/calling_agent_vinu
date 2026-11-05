@@ -93,3 +93,4 @@ tests/test_language_detector.py ...                                      [100%]
    - Exotel 8kHz mono G.711 A-law frames (160 bytes / 20ms) cleanly packetized and paced.
    - 250ms initial mute window eliminates bot self-interruption from line reflections.
    - Genuine caller voice reliably interrupts bot speech within 60ms.
+

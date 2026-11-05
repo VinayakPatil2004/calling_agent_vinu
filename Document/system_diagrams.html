@@ -1,0 +1,1883 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CityLinc Multilingual Calling Agent — Interactive System Diagrams & Architecture</title>
+  
+  <!-- Mermaid.js CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+
+  <style>
+    /* ==========================================================================
+       DESIGN SYSTEM & COLOR PALETTE
+       Accent: #2f6b3f (Deep Forest Green)
+       Accent-2: #c98a2c (Gold / Amber)
+       Ink: #1c2b22 (Charcoal Ink)
+       Paper: #f7f5ee (Warm Paper Background)
+       ========================================================================== */
+    :root {
+      --accent: #2f6b3f;
+      --accent-hover: #245431;
+      --accent-light: #e8f0ea;
+      --accent-2: #c98a2c;
+      --accent-2-light: #fbf3e5;
+      --ink: #1c2b22;
+      --ink-muted: #4e5e54;
+      --paper: #f7f5ee;
+      --paper-card: #ffffff;
+      --border: #e2ded4;
+      --border-dark: #c5bfb0;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 16px;
+      --shadow-sm: 0 2px 8px rgba(28, 43, 34, 0.05);
+      --shadow-md: 0 6px 20px rgba(28, 43, 34, 0.08);
+      --shadow-lg: 0 16px 40px rgba(28, 43, 34, 0.14);
+      --transition: all 0.22s ease-in-out;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: 80px;
+    }
+
+    body {
+      font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--paper);
+      color: var(--ink);
+      line-height: 1.6;
+      font-size: 15px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ==========================================================================
+       HEADER & STICKY NAVIGATION
+       ========================================================================== */
+    .top-header {
+      position: sticky;
+      top: 0;
+      z-index: 1000;
+      background: rgba(247, 245, 238, 0.95);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .header-inner {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 72px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      text-decoration: none;
+      color: inherit;
+    }
+
+    .brand-badge {
+      background: var(--accent);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      padding: 8px 12px;
+      border-radius: var(--radius-sm);
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .brand-title-wrap h1 {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.2;
+    }
+
+    .brand-title-wrap p {
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 4px 0;
+    }
+
+    .nav-link {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-decoration: none;
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      transition: var(--transition);
+      white-space: nowrap;
+    }
+
+    .nav-link:hover, .nav-link.active {
+      color: var(--accent);
+      background: var(--accent-light);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-header {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      border: 1px solid var(--border-dark);
+      background: #fff;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: var(--transition);
+    }
+
+    .btn-header:hover {
+      background: var(--accent-light);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* ==========================================================================
+       HERO BANNER & SYSTEM OVERVIEW
+       ========================================================================== */
+    .hero-section {
+      max-width: 1400px;
+      margin: 28px auto 0;
+      padding: 0 24px;
+    }
+
+    .hero-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 32px;
+      box-shadow: var(--shadow-sm);
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 32px;
+      align-items: center;
+    }
+
+    .hero-info h2 {
+      font-size: 26px;
+      color: var(--accent);
+      margin-bottom: 10px;
+      font-weight: 800;
+    }
+
+    .hero-info p {
+      color: var(--ink-muted);
+      font-size: 15px;
+      margin-bottom: 16px;
+    }
+
+    .spec-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .spec-pill {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      padding: 5px 11px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .spec-pill.gold {
+      background: var(--accent-2-light);
+      border-color: #ecd5aa;
+      color: #8c5d17;
+    }
+
+    .spec-pill.green {
+      background: var(--accent-light);
+      border-color: #c7ded0;
+      color: var(--accent);
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      background: var(--paper);
+      padding: 18px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+    }
+
+    .stat-item {
+      text-align: center;
+    }
+
+    .stat-val {
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--accent);
+    }
+
+    .stat-lbl {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    /* ==========================================================================
+       CONTAINER & DIAGRAM SECTIONS
+       ========================================================================== */
+    .container {
+      max-width: 1400px;
+      margin: 36px auto;
+      padding: 0 24px 60px;
+      display: flex;
+      flex-direction: column;
+      gap: 40px;
+    }
+
+    .diagram-card {
+      background: var(--paper-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow-sm);
+      transition: var(--transition);
+    }
+
+    .diagram-card:hover {
+      box-shadow: var(--shadow-md);
+      border-color: var(--border-dark);
+    }
+
+    .card-header {
+      padding: 22px 28px;
+      border-bottom: 1px solid var(--border);
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .card-title-group {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .diagram-index {
+      width: 44px;
+      height: 44px;
+      background: var(--accent-light);
+      color: var(--accent);
+      border: 1px solid #c7ded0;
+      border-radius: var(--radius-md);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+
+    .card-title-text h3 {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.25;
+    }
+
+    .card-title-text p {
+      font-size: 13px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Action Toolbar */
+    .card-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-tool {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 13px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      border: 1px solid var(--border-dark);
+      background: #fff;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: var(--transition);
+      user-select: none;
+    }
+
+    .btn-tool:hover {
+      background: var(--paper);
+      border-color: var(--ink-muted);
+    }
+
+    .btn-tool.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-tool.primary:hover {
+      background: var(--accent-hover);
+    }
+
+    /* Diagram Body */
+    .card-body {
+      padding: 24px;
+      background: #faf9f5;
+      overflow-x: auto;
+      min-height: 380px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .mermaid-viewport {
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      background: transparent;
+    }
+
+    .mermaid-viewport svg {
+      max-width: 100%;
+      height: auto;
+      font-family: inherit;
+    }
+
+    /* Card Footer & Documentation Details */
+    .card-footer {
+      padding: 20px 28px;
+      background: #ffffff;
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 24px;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .footer-desc h4 {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 6px;
+    }
+
+    .compliance-box {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      padding: 12px 16px;
+      border-radius: var(--radius-md);
+      font-size: 12px;
+    }
+
+    .compliance-box h5 {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* ==========================================================================
+       FULLSCREEN LIGHTBOX MODAL (PAN & ZOOM)
+       ========================================================================== */
+    .lightbox-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: rgba(18, 28, 22, 0.88);
+      backdrop-filter: blur(8px);
+      flex-direction: column;
+    }
+
+    .lightbox-modal.active {
+      display: flex;
+    }
+
+    .lightbox-header {
+      height: 64px;
+      background: #1c2b22;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      color: #fff;
+    }
+
+    .lightbox-title {
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .lightbox-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-modal {
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #ffffff;
+      padding: 7px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: var(--transition);
+    }
+
+    .btn-modal:hover {
+      background: rgba(255, 255, 255, 0.22);
+      border-color: rgba(255, 255, 255, 0.4);
+    }
+
+    .btn-modal.close-btn {
+      background: #c94a2c;
+      border-color: #d85c40;
+    }
+
+    .btn-modal.close-btn:hover {
+      background: #e05836;
+    }
+
+    .zoom-level-pill {
+      font-family: monospace;
+      font-size: 13px;
+      font-weight: 700;
+      background: rgba(0, 0, 0, 0.4);
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #ffd885;
+      min-width: 60px;
+      text-align: center;
+    }
+
+    .lightbox-canvas {
+      flex: 1;
+      overflow: hidden;
+      position: relative;
+      background: #23332a;
+      cursor: grab;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .lightbox-canvas:active {
+      cursor: grabbing;
+    }
+
+    .lightbox-content {
+      position: absolute;
+      transform-origin: center center;
+      transition: transform 0.05s linear;
+      will-change: transform;
+      user-select: none;
+    }
+
+    .lightbox-content svg {
+      width: 100%;
+      height: auto;
+      filter: drop-shadow(0 10px 30px rgba(0, 0, 0, 0.4));
+    }
+
+    .lightbox-hint {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.65);
+      backdrop-filter: blur(4px);
+      padding: 6px 16px;
+      border-radius: 20px;
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 12px;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ==========================================================================
+       PRINT STYLES
+       ========================================================================== */
+    @media print {
+      body {
+        background: #ffffff;
+        color: #000000;
+        font-size: 12pt;
+      }
+      .top-header, .card-toolbar, .lightbox-modal, .btn-header {
+        display: none !important;
+      }
+      .container {
+        margin: 0;
+        padding: 0;
+      }
+      .diagram-card {
+        page-break-inside: avoid;
+        break-inside: avoid;
+        margin-bottom: 24pt;
+        border: 1pt solid #ccc;
+        box-shadow: none;
+      }
+      .card-body {
+        background: #ffffff;
+      }
+    }
+
+    @media (max-width: 900px) {
+      .hero-card {
+        grid-template-columns: 1fr;
+      }
+      .card-footer {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ========================================================================
+       TOP NAVIGATION BAR
+       ======================================================================== -->
+  <header class="top-header">
+    <div class="header-inner">
+      <a href="#" class="brand-group">
+        <div class="brand-badge">
+          <span>CITYLINC</span>
+        </div>
+        <div class="brand-title-wrap">
+          <h1>System Architecture & Technical Diagrams</h1>
+          <p>Nashik City Bus Multilingual Calling Agent (NMPML)</p>
+        </div>
+      </a>
+
+      <nav class="nav-links">
+        <a href="#erd" class="nav-link">1. ERD</a>
+        <a href="#dfd1" class="nav-link">2. DFD Level 1</a>
+        <a href="#ddl" class="nav-link">3. DDL Schema</a>
+        <a href="#usecase" class="nav-link">4. Use Cases</a>
+        <a href="#arch" class="nav-link">5. System Architecture</a>
+        <a href="#features" class="nav-link">6. Feature Hierarchy</a>
+        <a href="#userflows" class="nav-link">7. User Flows</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="btn-header" onclick="window.print()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+          Print PDF
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ========================================================================
+       HERO OVERVIEW BANNER
+       ======================================================================== -->
+  <section class="hero-section">
+    <div class="hero-card">
+      <div class="hero-info">
+        <h2>CityLinc Nashik Calling Agent Specification Pack</h2>
+        <p>A self-contained, interactive systems architecture reference for the 100% LLM-free deterministic voice intelligence system. Designed to comply with municipal transit specifications, CERT-In privacy principles, and PoLP / RBAC access controls.</p>
+        <div class="spec-badges">
+          <span class="spec-pill green">Production Verified</span>
+          <span class="spec-pill green">117/117 Tests Passing</span>
+          <span class="spec-pill gold">PostgreSQL 15+ / Supabase</span>
+          <span class="spec-pill gold">FastAPI 0.115 Async</span>
+          <span class="spec-pill">Exotel G.711 A-law 8kHz</span>
+          <span class="spec-pill">Sarvam saaras:v4 & bulbul:v3</span>
+          <span class="spec-pill">CERT-In / PoLP / RBAC Compliant</span>
+        </div>
+      </div>
+      <div class="hero-stats">
+        <div class="stat-item">
+          <div class="stat-val">1,187</div>
+          <div class="stat-lbl">Bus Stations</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-val">315</div>
+          <div class="stat-lbl">Transit Routes</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-val">3,547</div>
+          <div class="stat-lbl">Daily Trips</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-val">&lt; 2.0s</div>
+          <div class="stat-lbl">End-to-End Latency</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================================
+       MAIN DIAGRAM PACK CONTAINER (7 DIAGRAMS)
+       ======================================================================== -->
+  <main class="container">
+
+    <!-- ----------------------------------------------------------------------
+         DIAGRAM 1: ENTITY RELATIONSHIP DIAGRAM (ERD)
+         ---------------------------------------------------------------------- -->
+    <section id="erd" class="diagram-card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="diagram-index">01</div>
+          <div class="card-title-text">
+            <h3>Entity-Relationship Diagram (ERD)</h3>
+            <p>Complete relational schema covering Telephony, Transit Network, Fares, Pass Applications & Payments</p>
+          </div>
+        </div>
+        <div class="card-toolbar">
+          <button class="btn-tool primary" onclick="openLightbox('erd-diagram', 'Diagram 1 — Entity-Relationship Diagram (ERD)')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+            Zoom / Expand
+          </button>
+          <button class="btn-tool" onclick="downloadSVG('erd-diagram', 'CityLinc_ERD.svg')">SVG</button>
+          <button class="btn-tool" onclick="downloadPNG('erd-diagram', 'CityLinc_ERD.png')">PNG (2x)</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="mermaid-viewport" id="erd-diagram">
+          <pre class="mermaid">
+erDiagram
+    DAILY_CALL_COUNTERS {
+        string caller_hash PK "SHA-256 hash of normalized phone"
+        string ist_date PK "Date in Asia/Kolkata (YYYY-MM-DD)"
+        int connected_count "Count 0 to 3 max daily calls"
+        datetime updated_at "Timestamp of last call update"
+    }
+
+    CALL_SESSIONS {
+        string session_id PK "Unique session identifier"
+        string channel "telephony or browser or voicelink"
+        string provider_call_id UK "Exotel Call SID / Provider ID"
+        string caller_hash "Hashed phone (NULL for browser)"
+        string caller_masked "Masked phone (+91 98*** **321)"
+        string ist_date "IST date (YYYY-MM-DD)"
+        string status "initiated, connected, completed, failed"
+        string current_language "mr-IN, hi-IN, en-IN"
+        boolean has_explicit_language_preference "True if user explicitly selected"
+        datetime connected_at "Call answer timestamp"
+        datetime disconnected_at "Call hangup timestamp"
+        datetime deadline_at "180s hard timeout cutoff"
+        float duration_seconds "Total connected duration"
+        string termination_reason "Hangup, timeout, limit or error"
+        string idempotency_key UK "Deduplication key for webhooks"
+        datetime created_at "Record creation timestamp"
+        datetime updated_at "Record update timestamp"
+    }
+
+    CALL_TURNS {
+        int turn_id PK "Surrogate serial primary key"
+        string session_id FK "References call_sessions"
+        int turn_number "Sequential turn counter (1, 2, 3...)"
+        text user_text "Transcribed user utterance"
+        int user_audio_duration_ms "Caller audio length in ms"
+        text assistant_text "Synthesized agent response"
+        string intent "Classified canonical intent"
+        string language "Active language of this turn"
+        int latency_ms "End-to-end turn latency in ms"
+        boolean is_interrupted "True if barge-in interrupted"
+        datetime created_at "Timestamp of turn exchange"
+    }
+
+    CALL_EVENTS {
+        int event_id PK "Surrogate serial primary key"
+        string session_id FK "References call_sessions"
+        string event_type "barge_in, timeout, stt_final, stop"
+        jsonb event_payload "Diagnostic telemetry metadata"
+        datetime created_at "Event occurrence timestamp"
+    }
+
+    INTENT_LOGS {
+        int log_id PK "Surrogate serial primary key"
+        string session_id FK "References call_sessions"
+        int turn_number "Sequential turn index"
+        text raw_utterance "Original user text"
+        string detected_intent "NLU intent classification"
+        float confidence "Confidence score 0.0 to 1.0"
+        jsonb extracted_entities "Extracted station and places"
+        string language "Detected utterance language"
+        datetime created_at "Log creation timestamp"
+    }
+
+    SYSTEM_ERRORS {
+        int error_id PK "Surrogate serial primary key"
+        string session_id FK "References call_sessions (nullable)"
+        string component "stt, tts, route_engine, websocket"
+        string error_type "Categorized exception class"
+        text error_message "Human-readable diagnostic error"
+        text stack_trace "Detailed technical trace"
+        datetime created_at "Error occurrence timestamp"
+    }
+
+    STATIONS {
+        int station_id PK "Physical station platform ID"
+        string station_name "Raw station name string"
+        int display_station_id "Station cluster / hub grouping ID"
+        string display_name "Normalized station title"
+        float center_lat "Central GPS latitude"
+        float center_lon "Central GPS longitude"
+        datetime created_at "Record creation timestamp"
+    }
+
+    ROUTES {
+        int route_id PK "Unique commercial route ID"
+        int route_no "Numeric route identifier"
+        string rno "Alphanumeric route code (e.g. 101, 212A)"
+        string route_name "Full descriptive corridor name"
+        int from_station_id FK "Origin terminal station"
+        int to_station_id FK "Destination terminal station"
+        string route_type "Up, Down, Circular"
+        int stop_count "Total intermediate stations"
+        datetime created_at "Record creation timestamp"
+    }
+
+    ROUTE_STOPS {
+        int route_part_id PK "Unique route segment ID"
+        int route_id FK "References routes"
+        int station_id FK "References stations"
+        int sequence_no "Hop order along route (1, 2, 3...)"
+        float cumulative_distance_km "Distance from origin in km"
+        datetime created_at "Record creation timestamp"
+    }
+
+    TIMETABLE_TRIPS {
+        int trip_id PK "Unique scheduled trip ID"
+        int route_id FK "References routes"
+        string rno "Route alphanumeric label"
+        string start_trip_station "Origin terminal name"
+        string end_trip_station "Destination terminal name"
+        string vehicle_no "Scheduled bus fleet number"
+        string eta "Origin departure time (HH:MM)"
+        string arrival_at_destination "Destination arrival time (HH:MM)"
+        float station_fare "Base journey fare in INR"
+        datetime created_at "Trip creation timestamp"
+    }
+
+    STOP_ALIASES {
+        int alias_id PK "Surrogate serial primary key"
+        int station_id FK "References stations"
+        string alias "Colloquial and multilingual name"
+        string language "Language code (mr, hi, en)"
+        boolean is_canonical "True if standard name"
+        datetime created_at "Record creation timestamp"
+    }
+
+    PLACES {
+        string place_id PK "Landmark or hospital ID"
+        string canonical_name "Unique canonical name"
+        string display_name_en "English display label"
+        string display_name_mr "Marathi display label"
+        string display_name_hi "Hindi display label"
+        string category "terminal, locality, hospital, landmark"
+        int primary_station_id FK "Nearest bus station ID"
+        float latitude "GPS latitude coordinate"
+        float longitude "GPS longitude coordinate"
+        datetime created_at "Record creation timestamp"
+    }
+
+    PLACE_ALIASES {
+        int alias_id PK "Surrogate serial primary key"
+        string place_id FK "References places"
+        string alias "Search keyword or alias"
+        string language "Language code (mr, hi, en)"
+        datetime created_at "Record creation timestamp"
+    }
+
+    FARE_RULES {
+        int rule_id PK "Surrogate serial primary key"
+        string tariff_version "Tariff schedule version date"
+        int stage_number "Tariff stage slab (1 to 32)"
+        float max_distance_km "Maximum distance ceiling in km"
+        int adult_fare_inr "Adult fare in Indian Rupees"
+        int child_fare_inr "Child concession fare in INR"
+        boolean is_active "Active tariff flag"
+        datetime effective_from "Enforcement start date"
+        datetime created_at "Record creation timestamp"
+    }
+
+    BUS_PASS_PRODUCTS {
+        int product_id PK "Unique pass product catalog ID"
+        string pass_type "student_pass, open_ended, fixed_route"
+        string name "Descriptive pass product name"
+        int duration_days "Validity duration (1, 30, 90, 180)"
+        float amount_inr "Total tariff amount in INR"
+        string concession_rule "Concession calculation policy"
+        boolean is_active "Active availability flag"
+        datetime created_at "Product entry timestamp"
+    }
+
+    BUS_PASS_APPLICATIONS {
+        string application_id PK "Unique municipal application number"
+        string applicant_name "Full legal citizen name"
+        string phone_hash "SHA-256 hashed phone number"
+        string pass_type "student_pass or general_commuter"
+        int product_id FK "References bus_pass_products"
+        string route_rno "Designated travel route code"
+        string institution_name "School or college institution"
+        string document_url "Encrypted verification document URL"
+        string status "submitted, verified, approved, rejected"
+        datetime submitted_at "Citizen submission timestamp"
+        datetime approved_at "Officer approval timestamp"
+    }
+
+    PASS_PAYMENTS {
+        string payment_id PK "Transaction reference identifier"
+        string application_id FK "References bus_pass_applications"
+        float amount_inr "Transaction fee amount in INR"
+        string gateway_ref "Bank or gateway order reference"
+        string payment_status "success, pending, failed"
+        string receipt_number UK "Official municipal e-receipt number"
+        datetime paid_at "Payment completion timestamp"
+    }
+
+    CALL_SESSIONS ||--o{ CALL_TURNS : "records turns"
+    CALL_SESSIONS ||--o{ CALL_EVENTS : "captures telemetry"
+    CALL_SESSIONS ||--o{ INTENT_LOGS : "logs NLU"
+    CALL_SESSIONS ||--o{ SYSTEM_ERRORS : "traces errors"
+    CALL_SESSIONS }o--|| DAILY_CALL_COUNTERS : "enforces quota"
+
+    STATIONS ||--o{ ROUTE_STOPS : "serviced in"
+    STATIONS ||--o{ STOP_ALIASES : "indexed by"
+    STATIONS ||--o{ PLACES : "acts as nearest stop"
+    STATIONS ||--o{ ROUTES : "origin terminal"
+    STATIONS ||--o{ ROUTES : "destination terminal"
+
+    ROUTES ||--o{ ROUTE_STOPS : "contains sequenced"
+    ROUTES ||--o{ TIMETABLE_TRIPS : "operates trips"
+
+    PLACES ||--o{ PLACE_ALIASES : "searched by"
+
+    BUS_PASS_PRODUCTS ||--o{ BUS_PASS_APPLICATIONS : "applied for"
+    BUS_PASS_APPLICATIONS ||--o| PASS_PAYMENTS : "paid through"
+          </pre>
+        </div>
+      </div>
+      <div class="card-footer">
+        <div class="footer-desc">
+          <h4>Relational Architectural Highlights</h4>
+          <p>Organized into 4 decoupled clusters: Telephony Analytics, Physical Transit Topology, Fare & Products, and E-Pass Applications. Caller privacy is protected by default with SHA-256 hashing and zero raw phone number persistence.</p>
+        </div>
+        <div class="compliance-box">
+          <h5>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+            CERT-In & PoLP Standards
+          </h5>
+          <p>Atomic CHECK constraints (`connected_count <= 3`) enforce 3 calls/day in IST with fail-closed security. Foreign keys utilize `ON DELETE CASCADE` for turn logs and `ON DELETE SET NULL` for master network references.</p>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ----------------------------------------------------------------------
+         DIAGRAM 2: DATA FLOW DIAGRAM (DFD LEVEL 1)
+         ---------------------------------------------------------------------- -->
+    <section id="dfd1" class="diagram-card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="diagram-index">02</div>
+          <div class="card-title-text">
+            <h3>Data Flow Diagram (DFD Level 1)</h3>
+            <p>Decomposition of system process 0.0 into core modular information flows between human roles and stores</p>
+          </div>
+        </div>
+        <div class="card-toolbar">
+          <button class="btn-tool primary" onclick="openLightbox('dfd1-diagram', 'Diagram 2 — Data Flow Diagram (DFD Level 1)')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+            Zoom / Expand
+          </button>
+          <button class="btn-tool" onclick="downloadSVG('dfd1-diagram', 'CityLinc_DFD_Level1.svg')">SVG</button>
+          <button class="btn-tool" onclick="downloadPNG('dfd1-diagram', 'CityLinc_DFD_Level1.png')">PNG (2x)</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="mermaid-viewport" id="dfd1-diagram">
+          <pre class="mermaid">
+flowchart TD
+    %% Human Actors
+    subgraph ACTORS["Human Actors (Operational Roles)"]
+        CITIZEN["Citizen / Caller<br>(Commuter / Student)"]
+        CLERK["Municipal Verification Clerk<br>(Field & Doc Reviewer)"]
+        OFFICER["Transport Authority Officer<br>(Approval & Sanction Admin)"]
+        CONDUCTOR["Bus Conductor / Inspector<br>(Ticket & QR Validator)"]
+    end
+
+    %% External Infrastructure Services
+    subgraph GATEWAYS["External Gateways & AI Services"]
+        EXOTEL_GW["Exotel PSTN Gateway<br>(Audio Stream & Webhooks)"]
+        SARVAM_AI["Sarvam AI Speech Cloud<br>(saaras:v4 STT & bulbul:v3 TTS)"]
+        PAY_GATEWAY["Payment Gateway<br>(Razorpay / BillDesk)"]
+        SMS_GATEWAY["Municipal SMS Gateway<br>(CDAC / NIC OTP alerts)"]
+    end
+
+    %% Core System Processes
+    subgraph PROCESSES["CityLinc Core Level 1 Processes"]
+        P1["1.0 Call Ingestion &<br>Rate Limit Enforcement"]
+        P2["2.0 Acoustic Processing,<br>VAD & Speech-to-Text"]
+        P3["3.0 Deterministic NLU &<br>Language Detection Engine"]
+        P4["4.0 Transit Graph Routing &<br>Timetable Resolution"]
+        P5["5.0 Fare Engine & E-Pass<br>Verification Lifecycle"]
+        P6["6.0 Audio Playout Pacing &<br>Barge-In Interruption Manager"]
+    end
+
+    %% Data Stores
+    subgraph STORES["Durable Data Stores (PostgreSQL & Graph)"]
+        D1[("D1: Call Sessions & Quotas")]
+        D2[("D2: Transit Network Graph")]
+        D3[("D3: Timetable Trips & ETAs")]
+        D4[("D4: Fare Tariffs & Pass Products")]
+        D5[("D5: Pass Applications & Receipts")]
+        D6[("D6: Audit Logs & Errors")]
+    end
+
+    %% Process Flows: Voice & Calling
+    CITIZEN <-->|"1. Voice Audio / WebRTC"| EXOTEL_GW
+    EXOTEL_GW -->|"2. Inbound Stream (G.711 A-law 8kHz)"| P1
+    P1 <-->|"3. Atomic Rate Check (3 calls/day IST)"| D1
+    P1 -->|"4. Validated Audio Stream"| P2
+    P2 <-->|"5. 16kHz WAV Chunk / STT Transcript"| SARVAM_AI
+    P2 -->|"6. Caller Transcript & Language Code"| P3
+    P3 -->|"7. Intent & Entities (Origin / Destination)"| P4
+    P4 <-->|"8. Station Nodes & Route Sequence"| D2
+    P4 <-->|"9. Scheduled Trip Departures"| D3
+    P4 -->|"10. Resolved Journey Plan"| P5
+    P5 <-->|"11. Stage Tariff Slabs"| D4
+    P5 -->|"12. Formatted Multilingual Reply"| P6
+    P6 <-->|"13. Response Text / Synthesized Audio"| SARVAM_AI
+    P6 -->|"14. 160B PCMA Audio Chunks / Clear Events"| EXOTEL_GW
+    P6 -.->|"15. Log Dialogue Turn & Telemetry"| D1
+    P3 -.->|"16. Log Intent Confidence"| D6
+
+    %% Process Flows: E-Pass Application & Verification
+    CITIZEN -->|"17. Submit E-Pass Application & Proof"| P5
+    P5 -->|"18. Generate OTP & Dispatch SMS"| SMS_GATEWAY
+    P5 -->|"19. Store Application Details"| D5
+    CLERK <-->|"20. Inspect Student & College Bona-fide"| P5
+    OFFICER <-->|"21. Grant Municipal Approval / Rejection"| P5
+    CITIZEN -->|"22. Complete Concession Fee Payment"| PAY_GATEWAY
+    PAY_GATEWAY -->|"23. Webhook Payment Settlement"| P5
+    P5 -->|"24. Issue E-Pass with Encrypted QR"| D5
+    CONDUCTOR <-->|"25. Scan & Authenticate E-Pass QR"| P5
+          </pre>
+        </div>
+      </div>
+      <div class="card-footer">
+        <div class="footer-desc">
+          <h4>Information Boundary & Data Custody</h4>
+          <p>DFD Level 1 strictly isolates voice processing (P1-P3), routing calculations (P4), and ticketing/passes (P5). External speech services communicate via encrypted TLS REST/WebSocket APIs with no persistent storage on external cloud servers.</p>
+        </div>
+        <div class="compliance-box">
+          <h5>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+            GIGW 3.0 Compliance
+          </h5>
+          <p>Complies with Government of India Guidelines for Websites & Applications (GIGW 3.0) and Aadhaar Act data masking mandates. Mobile OTP workflows authenticate pass applications without retaining plain-text biometric identifiers.</p>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ----------------------------------------------------------------------
+         DIAGRAM 3: DDL SCHEMA RELATIONSHIPS
+         ---------------------------------------------------------------------- -->
+    <section id="ddl" class="diagram-card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="diagram-index">03</div>
+          <div class="card-title-text">
+            <h3>DDL Schema Structural Relationships</h3>
+            <p>Physical table layout, cardinalities, primary keys, cascading foreign keys, and indexes</p>
+          </div>
+        </div>
+        <div class="card-toolbar">
+          <button class="btn-tool primary" onclick="openLightbox('ddl-diagram', 'Diagram 3 — DDL Schema Relationships')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+            Zoom / Expand
+          </button>
+          <button class="btn-tool" onclick="downloadSVG('ddl-diagram', 'CityLinc_DDL_Schema.svg')">SVG</button>
+          <button class="btn-tool" onclick="downloadPNG('ddl-diagram', 'CityLinc_DDL_Schema.png')">PNG (2x)</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="mermaid-viewport" id="ddl-diagram">
+          <pre class="mermaid">
+flowchart LR
+    %% Subgraph 1: Telephony Domain
+    subgraph TELEPHONY["1. Telephony & Call Analytics Domain"]
+        T1["daily_call_counters<br><b>PK:</b> (caller_hash, ist_date)<br><b>CHECK:</b> count &lt;= 3"]
+        T2["call_sessions<br><b>PK:</b> session_id<br><b>UK:</b> provider_call_id, idempotency_key<br><b>IDX:</b> (caller_hash, ist_date, status)"]
+        T3["call_turns<br><b>PK:</b> turn_id (SERIAL)<br><b>FK:</b> session_id<br><b>UK:</b> (session_id, turn_number)"]
+        T4["call_events<br><b>PK:</b> event_id (SERIAL)<br><b>FK:</b> session_id<br><b>IDX:</b> (session_id, event_type)"]
+        T5["intent_logs<br><b>PK:</b> log_id (SERIAL)<br><b>FK:</b> session_id<br><b>IDX:</b> (detected_intent, language)"]
+        T6["system_errors<br><b>PK:</b> error_id (SERIAL)<br><b>FK:</b> session_id (NULL on delete)<br><b>IDX:</b> (component, error_type)"]
+    end
+
+    %% Subgraph 2: Transit Network Topology
+    subgraph TRANSIT["2. Transit Network Topology Domain"]
+        S1["stations<br><b>PK:</b> station_id<br><b>IDX:</b> station_name, display_name"]
+        S2["routes<br><b>PK:</b> route_id<br><b>FK:</b> from_station_id, to_station_id<br><b>IDX:</b> rno, from_station, to_station"]
+        S3["route_stops<br><b>PK:</b> route_part_id<br><b>FK:</b> route_id, station_id<br><b>UK:</b> (route_id, sequence_no)"]
+        S4["timetable_trips<br><b>PK:</b> trip_id<br><b>FK:</b> route_id<br><b>IDX:</b> (route_id, eta), rno"]
+        S5["stop_aliases<br><b>PK:</b> alias_id (SERIAL)<br><b>FK:</b> station_id<br><b>UK:</b> (station_id, alias, language)"]
+        S6["places<br><b>PK:</b> place_id<br><b>FK:</b> primary_station_id<br><b>UK:</b> canonical_name"]
+        S7["place_aliases<br><b>PK:</b> alias_id (SERIAL)<br><b>FK:</b> place_id<br><b>UK:</b> (place_id, alias, language)"]
+    end
+
+    %% Subgraph 3: Fares & Ticketing
+    subgraph FARES["3. Fares & Municipal E-Pass Domain"]
+        F1["fare_rules<br><b>PK:</b> rule_id (SERIAL)<br><b>UK:</b> (tariff_version, stage_number)<br><b>IDX:</b> (tariff_version, max_distance_km)"]
+        F2["bus_pass_products<br><b>PK:</b> product_id (SERIAL)<br><b>UK:</b> (pass_type, duration_days)<br><b>IDX:</b> (pass_type, is_active)"]
+        F3["bus_pass_applications<br><b>PK:</b> application_id<br><b>FK:</b> product_id<br><b>IDX:</b> phone_hash, status"]
+        F4["pass_payments<br><b>PK:</b> payment_id<br><b>FK:</b> application_id<br><b>UK:</b> receipt_number"]
+    end
+
+    %% Foreign Key Associations with explicit cascading semantics
+    T2 -->|"1 : N (CASCADE)"| T3
+    T2 -->|"1 : N (CASCADE)"| T4
+    T2 -->|"1 : N (CASCADE)"| T5
+    T2 -.->|"1 : N (SET NULL)"| T6
+    T2 -.->|"Lookup (Non-FK)"| T1
+
+    S2 -->|"1 : N (CASCADE)"| S3
+    S1 -->|"1 : N (CASCADE)"| S3
+    S2 -->|"1 : N (CASCADE)"| S4
+    S1 -->|"1 : N (CASCADE)"| S5
+    S1 -.->|"1 : N (SET NULL)"| S2
+    S1 -.->|"1 : N (SET NULL)"| S6
+    S6 -->|"1 : N (CASCADE)"| S7
+
+    F2 -->|"1 : N (RESTRICT)"| F3
+    F3 -->|"1 : 1 (CASCADE)"| F4
+          </pre>
+        </div>
+      </div>
+      <div class="card-footer">
+        <div class="footer-desc">
+          <h4>Database Constraints & Referential Integrity</h4>
+          <p>Every table enforces strict uniqueness constraints to avoid duplicate webhook replays (`uq_call_sessions_idempotency`), sequenced turns, and stop sequences. High-concurrency read endpoints utilize covering compound indices.</p>
+        </div>
+        <div class="compliance-box">
+          <h5>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+            Auditability & Retention
+          </h5>
+          <p>Timezone-aware timestamps (`TIMESTAMPTZ`) are synchronized with UTC internally while formatting to `Asia/Kolkata` for daily quota reconciliation at 12:00 AM IST. Dialect compatibility is verified on PostgreSQL 15+ and SQLite 3.</p>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ----------------------------------------------------------------------
+         DIAGRAM 4: USE CASE DIAGRAM
+         ---------------------------------------------------------------------- -->
+    <section id="usecase" class="diagram-card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="diagram-index">04</div>
+          <div class="card-title-text">
+            <h3>Use Case Diagram (Human Roles Only)</h3>
+            <p>Functional capabilities mapped strictly to human actors without listing external software APIs as actors</p>
+          </div>
+        </div>
+        <div class="card-toolbar">
+          <button class="btn-tool primary" onclick="openLightbox('usecase-diagram', 'Diagram 4 — Use Case Diagram')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+            Zoom / Expand
+          </button>
+          <button class="btn-tool" onclick="downloadSVG('usecase-diagram', 'CityLinc_Use_Case.svg')">SVG</button>
+          <button class="btn-tool" onclick="downloadPNG('usecase-diagram', 'CityLinc_Use_Case.png')">PNG (2x)</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="mermaid-viewport" id="usecase-diagram">
+          <pre class="mermaid">
+flowchart LR
+    %% Human Actors
+    subgraph ACTORS["Human Actors"]
+        CITIZEN["Citizen / Caller<br>(Commuter / Student)"]
+        CLERK["Municipal Verification Clerk<br>(Field & Document Reviewer)"]
+        OFFICER["Divisional Transport Officer<br>(Approval & Tariff Sanction)"]
+        CONDUCTOR["Bus Conductor / Inspector<br>(Ticket & Pass Validator)"]
+    end
+
+    %% CityLinc System Boundary
+    subgraph SYSTEM["CityLinc Calling Agent & E-Pass Platform Boundary"]
+        subgraph UC_VOICE["Voice Assistant & Transit Services"]
+            UC1(["Inquire Bus Routes & Journeys<br>(Direct or 1-Transfer Hub)"])
+            UC2(["Inquire Next Bus ETA Departure<br>(Live Countdown in Marathi/Hindi)"])
+            UC3(["Calculate 32-Stage Distance Fare<br>(Adult & Child Tariff)"])
+            UC4(["Locate Major Hospitals & Landmarks<br>(Civil Hospital, KBT Circle, etc.)"])
+            UC5(["Multilingual Natural Conversation<br>(Switch Marathi, Hindi, English)"])
+            UC6(["Interrupt Assistant Playback<br>(Full-Duplex Barge-In)"])
+            UC7(["Lodge Passenger Grievance / Complaint<br>(Receive Tracking Token via SMS)"])
+        end
+
+        subgraph UC_PASS["Municipal E-Pass Administration"]
+            UC8(["Submit E-Pass Application<br>(Student Concession or General Pass)"])
+            UC9(["Authenticate via Mobile OTP<br>(Secure GIGW Compliant Login)"])
+            UC10(["Pay Pass Concession Fees Online<br>(Card / UPI / NetBanking)"])
+            UC11(["Download Sanctioned Pass & E-Receipt<br>(Tamper-Evident QR Document)"])
+            UC12(["Review Institution Document Proof<br>(Bona-fide Student Certificate)"])
+            UC13(["Approve or Reject E-Pass Sanction<br>(RBAC Transport Authority Decision)"])
+            UC14(["Scan & Validate Pass QR Code<br>(Offline Cryptographic Check on Bus)"])
+        end
+
+        subgraph UC_ADMIN["Operational Oversight & Governance"]
+            UC15(["Monitor Daily Telephony Quotas<br>(3 Calls/Day IST Rate Audit)"])
+            UC16(["Update Routes, Stops & Timetables<br>(Network Topology Master Data)"])
+            UC17(["Inspect Error Telemetry & Latencies<br>(CERT-In Security Audit Log)"])
+        end
+    end
+
+    %% Citizen Connections
+    CITIZEN --- UC1
+    CITIZEN --- UC2
+    CITIZEN --- UC3
+    CITIZEN --- UC4
+    CITIZEN --- UC5
+    CITIZEN --- UC6
+    CITIZEN --- UC7
+    CITIZEN --- UC8
+    CITIZEN --- UC9
+    CITIZEN --- UC10
+    CITIZEN --- UC11
+
+    %% Clerk Connections
+    CLERK --- UC12
+
+    %% Officer Connections
+    OFFICER --- UC13
+    OFFICER --- UC15
+    OFFICER --- UC16
+    OFFICER --- UC17
+
+    %% Conductor Connections
+    CONDUCTOR --- UC14
+          </pre>
+        </div>
+      </div>
+      <div class="card-footer">
+        <div class="footer-desc">
+          <h4>Actor-Centric IT Boundary Definition</h4>
+          <p>Adheres strictly to UML standard practices: external technical APIs (such as payment gateways and speech APIs) are treated as internal system integrations rather than human actors. Every use case connects directly to a responsible human stakeholder.</p>
+        </div>
+        <div class="compliance-box">
+          <h5>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+            RBAC User Roles
+          </h5>
+          <p>Separation of duties (SoD): Verification Clerks can inspect documents but cannot approve concessions; only Divisional Officers hold approval authority. Conductor access is restricted strictly to scanning and verification.</p>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ----------------------------------------------------------------------
+         DIAGRAM 5: SYSTEM ARCHITECTURE DIAGRAM
+         ---------------------------------------------------------------------- -->
+    <section id="arch" class="diagram-card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="diagram-index">05</div>
+          <div class="card-title-text">
+            <h3>Layered System Architecture</h3>
+            <p>5-tier architecture: Client, Security & Access, Application REST & WebSocket, Data Storage, and Integrations</p>
+          </div>
+        </div>
+        <div class="card-toolbar">
+          <button class="btn-tool primary" onclick="openLightbox('arch-diagram', 'Diagram 5 — System Architecture Diagram')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+            Zoom / Expand
+          </button>
+          <button class="btn-tool" onclick="downloadSVG('arch-diagram', 'CityLinc_System_Architecture.svg')">SVG</button>
+          <button class="btn-tool" onclick="downloadPNG('arch-diagram', 'CityLinc_System_Architecture.png')">PNG (2x)</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="mermaid-viewport" id="arch-diagram">
+          <pre class="mermaid">
+flowchart TD
+    %% TIER 1: CLIENT LAYER
+    subgraph TIER1["1. Client Layer (Multi-Channel Ingestion)"]
+        C1["PSTN Caller Device<br>(GSM / VoLTE / Landline via Telecom PSTN)"]
+        C2["Citizen Web Browser<br>(HTML5 Web Audio, Live Waveform, Barge-In)"]
+        C3["Conductor Scanner PWA<br>(Mobile Camera QR Code Reader)"]
+        C4["Municipal Admin Portal<br>(Desktop Web Management Console)"]
+    end
+
+    %% TIER 2: SECURITY & ACCESS CONTROL LAYER
+    subgraph TIER2["2. Security & Access Control Layer (PoLP / RBAC / CERT-In)"]
+        S1["Reverse Proxy & TLS 1.3 Termination<br>(Nginx / Traefik / Strict CORS)"]
+        S2["Daily Call Quota Guard<br>(Atomic 3 calls/day in IST counter)"]
+        S3["180s Duration Watchdog<br>(Monotonic pacing + 160s Marathi warning)"]
+        S4["Mobile OTP & JWT Auth Service<br>(GIGW 3.0 / CDAC SMS Verification)"]
+        S5["Privacy Shield<br>(SHA-256 phone hashing & E.164 masking)"]
+        S6["RBAC Enforcement Middleware<br>(PoLP: Citizen, Clerk, Officer, Conductor)"]
+    end
+
+    %% TIER 3: APPLICATION SERVICES & WEBSOCKET ENGINE
+    subgraph TIER3["3. Application REST & WebSocket Engine (FastAPI 0.115 Async)"]
+        subgraph STREAM_ENG["Telephony & Voice Engine"]
+            A1["Exotel Voicelink WS (/api/telephony/exotel/stream)<br>G.711 A-law 8kHz, 160B Chunk Pacing"]
+            A2["Web Audio WS (/api/ws/conversation)<br>16kHz Mono PCM Audio Stream"]
+            A3["Telephony VAD (telephony_vad.py)<br>250ms Guard, Coupling=0.045, 60ms Barge-In"]
+            A4["Trilingual Language Detector<br>mr-IN (Primary), hi-IN, en-IN Tri-Layer"]
+        end
+
+        subgraph LOGIC_ENG["Deterministic Transit Business Logic"]
+            A5["Transit Network Graph Engine (transit_graph.py)<br>1,187 stations, 786 clusters, 315 routes, 1-transfer routing"]
+            A6["Timetable Engine (timetable_engine.py)<br>3,547 daily scheduled trips, live ETA countdown"]
+            A7["Fare Calculation Service (fare_service.py)<br>Official 32-stage distance tariff slabs (Rs. 10 to Rs. 55+)"]
+            A8["Location Intelligence Service<br>30 verified hospitals, 417 landmarks, phonetic aliases"]
+            A9["E-Pass & Grievance Redressal Service<br>Application review, payment webhook, QR e-pass issue"]
+        end
+    end
+
+    %% TIER 4: DATA STORAGE LAYER
+    subgraph TIER4["4. Data Storage & Cache Layer"]
+        D1[("PostgreSQL 15+ / Supabase<br>Relational durability, asyncpg pool, atomic UPSERTs")]
+        D2[("In-Memory Transit Graph Network<br>Pre-indexed station clusters & adjacency hop lists")]
+        D3[("Air-gapped SQLite3 Fallback<br>Embedded standalone survival dataset")]
+        D4[("Alembic Migrations<br>Version-controlled physical schema DDL")]
+    end
+
+    %% TIER 5: EXTERNAL INTEGRATIONS
+    subgraph TIER5["5. External Integration Services"]
+        E1["Exotel Telephony Gateway<br>(Carrier PSTN Bridge, Stream WebSocket, CDR Webhook)"]
+        E2["Sarvam AI Speech Cloud<br>(saaras:v4 STT & bulbul:v3 TTS Voice Models)"]
+        E3["Payment Gateway (Razorpay / BillDesk)<br>(Secure Concession Fee Settlement & Webhooks)"]
+        E4["Municipal SMS Gateway<br>(CDAC / NIC Gateway for OTP & Sanction SMS)"]
+    end
+
+    %% Cross-Tier Connections
+    C1 <-->|"PSTN Call"| E1
+    E1 <-->|"WebSocket 8kHz PCMA"| S1
+    C2 <-->|"WebSocket 16kHz PCM"| S1
+    C3 <-->|"HTTPS REST"| S1
+    C4 <-->|"HTTPS REST / JWT"| S1
+
+    S1 --> S2
+    S2 --> S3
+    S3 --> S4
+    S4 --> S5
+    S5 --> S6
+
+    S6 --> A1
+    S6 --> A2
+    A1 <--> A3
+    A2 <--> A3
+    A3 --> A4
+    A4 --> A5
+    A5 <--> A6
+    A5 <--> A7
+    A5 <--> A8
+    S6 --> A9
+
+    A1 <-->|"saaras:v4 / bulbul:v3"| E2
+    A2 <-->|"saaras:v4 / bulbul:v3"| E2
+    A9 <-->|"Online Settlement"| E3
+    A9 -->|"OTP & Notices"| E4
+
+    A1 --> D1
+    A2 --> D1
+    A5 <--> D2
+    A6 <--> D2
+    A7 <--> D1
+    A9 <--> D1
+    D1 -.->|"Offline Fallback"| D3
+    D4 -.->|"Schema Migrations"| D1
+          </pre>
+        </div>
+      </div>
+      <div class="card-footer">
+        <div class="footer-desc">
+          <h4>Layered Architectural Isolation</h4>
+          <p>The 5-tier topology enforces physical separation of concerns. Inbound audio streams pass through security gatekeepers before reaching the deterministic graph routing engine. LLMs are completely excluded, ensuring zero runtime hallucination risk.</p>
+        </div>
+        <div class="compliance-box">
+          <h5>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+            Zero-Trust Network & TLS 1.3
+          </h5>
+          <p>End-to-end encryption in transit (HTTPS / WSS with TLS 1.3 ciphers) and AES-256 at rest. Telephony media conforms to Exotel Voicebot Stream contracts with 160-byte 20ms G.711 A-law packetization.</p>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ----------------------------------------------------------------------
+         DIAGRAM 6: FEATURE HIERARCHY DIAGRAM (MoSCoW)
+         ---------------------------------------------------------------------- -->
+    <section id="features" class="diagram-card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="diagram-index">06</div>
+          <div class="card-title-text">
+            <h3>Feature Hierarchy & Prioritization (MoSCoW)</h3>
+            <p>Categorized feature breakdown across Core MVP (P0), High Priority (P1), and Future Roadmap (P2)</p>
+          </div>
+        </div>
+        <div class="card-toolbar">
+          <button class="btn-tool primary" onclick="openLightbox('features-diagram', 'Diagram 6 — Feature Hierarchy Diagram (MoSCoW)')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+            Zoom / Expand
+          </button>
+          <button class="btn-tool" onclick="downloadSVG('features-diagram', 'CityLinc_Feature_Hierarchy.svg')">SVG</button>
+          <button class="btn-tool" onclick="downloadPNG('features-diagram', 'CityLinc_Feature_Hierarchy.png')">PNG (2x)</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="mermaid-viewport" id="features-diagram">
+          <pre class="mermaid">
+flowchart TD
+    %% Root Node
+    ROOT["CityLinc Platform Capabilities<br>(Multilingual Transit Voice & Municipal E-Pass)"]
+
+    %% MoSCoW Buckets
+    subgraph P0["Core MVP (P0 — Must Have)"]
+        direction TB
+        P0_1["100% Deterministic Voice Assistant<br>Zero LLMs, Transit Graph FSM Engine"]
+        P0_2["Exotel Full-Duplex Telephony Stream<br>8kHz G.711 A-law, 160B Chunk Pacing"]
+        P0_3["Calibrated Barge-In Interruption<br>250ms Guard, Coupling 0.045, 60ms Cutoff"]
+        P0_4["Trilingual Continuous NLU<br>Marathi Primary, Hindi, English Continuity"]
+        P0_5["Point-to-Point Routing & Timetables<br>1,187 Stations, 315 Routes, 3,547 Trips"]
+        P0_6["Official 32-Stage Distance Fares<br>Exact Tariff Slabs (Rs. 10 - Rs. 55+)"]
+        P0_7["Strict Telephony Quotas & Privacy<br>3 Calls/Day IST, 180s Limit, SHA-256 Hash"]
+    end
+
+    subgraph P1["High Priority (P1 — Should Have)"]
+        direction TB
+        P1_1["Citizen Web Audio Browser Interface<br>Interactive Mic, Live Canvas Visualizer"]
+        P1_2["Municipal E-Pass Application Service<br>Student 66% Concession & General Passes"]
+        P1_3["Document Review & Verification Portal<br>Clerk Field Verification & Officer Approval"]
+        P1_4["Integrated Online Payment Gateway<br>Razorpay / BillDesk with Webhook Settlement"]
+        P1_5["Cryptographic QR Code Pass Generation<br>Conductor Verification & Sanction Receipts"]
+        P1_6["Passenger Grievance Redressal<br>Tracking Token Generation & SMS Updates"]
+    end
+
+    subgraph P2["Future Roadmap (P2 — Could Have / Would Have)"]
+        direction TB
+        P2_1["Live GPS Automatic Vehicle Location (AVL)<br>Real-Time Bus Tracking on Nashik Roads"]
+        P2_2["WhatsApp Conversational Chatbot<br>Voice Note Processing & Journey PDFs"]
+        P2_3["National Common Mobility Card (NCMC)<br>Contactless Transit Smart Card Tap-and-Pay"]
+        P2_4["AI Crowd & Seat Occupancy Forecast<br>Bus Depot Dispatch Load Balancing"]
+        P2_5["In-Call Dynamic UPI QR Ticketing<br>SMS Payment Link During Active Call"]
+    end
+
+    %% Hierarchy Links
+    ROOT --> P0
+    ROOT --> P1
+    ROOT --> P2
+
+    P0 --> P0_1
+    P0 --> P0_2
+    P0 --> P0_3
+    P0 --> P0_4
+    P0 --> P0_5
+    P0 --> P0_6
+    P0 --> P0_7
+
+    P1 --> P1_1
+    P1 --> P1_2
+    P1 --> P1_3
+    P1 --> P1_4
+    P1 --> P1_5
+    P1 --> P1_6
+
+    P2 --> P2_1
+    P2 --> P2_2
+    P2 --> P2_3
+    P2 --> P2_4
+    P2 --> P2_5
+          </pre>
+        </div>
+      </div>
+      <div class="card-footer">
+        <div class="footer-desc">
+          <h4>MoSCoW Implementation Status</h4>
+          <p>All P0 Core MVP features are fully production-verified with 117/117 passing automated unit and integration tests. P1 modules provide citizen web self-service and verified pass issuance, with P2 features scoped for smart city expansion.</p>
+        </div>
+        <div class="compliance-box">
+          <h5>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+            Scope Governance
+          </h5>
+          <p>Zero scope creep: external generative LLMs are strictly forbidden from P0 and P1 to maintain 100% deterministic, audit-compliant municipal transit information without hallucinated routes or non-existent bus numbers.</p>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ----------------------------------------------------------------------
+         DIAGRAM 7: USER FLOW DIAGRAM
+         ---------------------------------------------------------------------- -->
+    <section id="userflows" class="diagram-card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="diagram-index">07</div>
+          <div class="card-title-text">
+            <h3>End-to-End Primary Service User Flows</h3>
+            <p>Step-by-step user journeys: Voice Journey Planning & Municipal E-Pass Application, Verification, and Sanction</p>
+          </div>
+        </div>
+        <div class="card-toolbar">
+          <button class="btn-tool primary" onclick="openLightbox('userflows-diagram', 'Diagram 7 — User Flow Diagram')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+            Zoom / Expand
+          </button>
+          <button class="btn-tool" onclick="downloadSVG('userflows-diagram', 'CityLinc_User_Flows.svg')">SVG</button>
+          <button class="btn-tool" onclick="downloadPNG('userflows-diagram', 'CityLinc_User_Flows.png')">PNG (2x)</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="mermaid-viewport" id="userflows-diagram">
+          <pre class="mermaid">
+flowchart TD
+    %% USER JOURNEY 1: TELEPHONY VOICE CALLING
+    subgraph JOURNEY1["Journey 1: Inbound Telephony Voice Journey Planning & Next Bus ETA"]
+        J1_START(["Caller Dials Exotel Inbound DID"]) --> J1_RATE{"Daily Quota Check<br>(Connected &lt; 3 Calls Today?)"}
+        
+        J1_RATE -- "No (Limit Exceeded)" --> J1_REJECT["Stream Pre-Recorded Marathi Limit Audio<br>'आपली दैनंदिन ३ कॉल्सची मर्यादा संपली आहे'"]
+        J1_REJECT --> J1_TERM_LIMIT(["Carrier WebSocket Hangup (Code 4003)"])
+
+        J1_RATE -- "Yes (Allowed)" --> J1_CONNECT["Answer Call & Prime Session<br>Lock Codec to audio/x-alaw"]
+        J1_CONNECT --> J1_GREET["Stream Zero-Latency Marathi Greeting<br>'नमस्कार! मी CityLinc नाशिक बस सेवेचा सहाय्यक आहे...'"]
+        J1_GREET --> J1_LISTEN["Acoustic Telephony VAD Listening Loop<br>Collect 8kHz Audio Frames"]
+        
+        J1_LISTEN --> J1_BARGE{"Caller Speaks During Bot Playback?<br>(Barge-In Check)"}
+        J1_BARGE -- "Within 250ms Guard Window" --> J1_DROP_ECHO["Suppress Reflection / Transients<br>(Continue Bot Playback)"] --> J1_LISTEN
+        J1_BARGE -- "After 250ms (RMS &gt; 520, 3 Frames)" --> J1_INTERRUPT["Confirm Barge-In! Send Exotel Clear<br>Drain Queue & Cut Playback Instantly"]
+        
+        J1_INTERRUPT --> J1_COLLECT["Capture Caller Speech with Pre-Roll<br>Detect 440ms Trailing Silence Endpoint"]
+        J1_LISTEN --> J1_COLLECT
+        
+        J1_COLLECT --> J1_STT["Transcribe Audio via Sarvam saaras:v4<br>Acoustic Language Hint Detection"]
+        J1_STT --> J1_NLU["Deterministic NLU & State Machine<br>Resolve Intent, Language & Entities"]
+        
+        J1_NLU --> J1_ROUTE{"Route Type Request?"}
+        J1_ROUTE -- "Point-to-Point Journey" --> J1_GRAPH["Search Transit Network Graph<br>Direct Line or 1-Transfer via CBS / Nimani"]
+        J1_ROUTE -- "Next Bus Timetable" --> J1_TIME["Query Timetable Engine<br>Calculate Upcoming Departure Countdown"]
+        J1_ROUTE -- "Stage Fare Query" --> J1_FARE["Lookup 32-Stage Fare Table<br>Adult & Child Tariff Calculation"]
+        
+        J1_GRAPH --> J1_FORMAT["Format Speech Response in Active Language<br>(Marathi, Hindi or English)"]
+        J1_TIME --> J1_FORMAT
+        J1_FARE --> J1_FORMAT
+        
+        J1_FORMAT --> J1_TTS["Synthesize Speech via Sarvam bulbul:v3<br>Resample to 8kHz & Encode to PCMA"]
+        J1_TTS --> J1_STREAM["Stream 160B 20ms Chunks to Exotel<br>Paced Outbound Delivery"]
+        
+        J1_STREAM --> J1_MORE{"Caller Asks Follow-Up?"}
+        J1_MORE -- "Yes (Turn N+1)" --> J1_LISTEN
+        J1_MORE -- "No (Caller Hangs Up)" --> J1_HANGUP["Carrier Hangup Event / Stop Received"]
+        J1_HANGUP --> J1_DISCONNECT["Async Disconnect Registration<br>Record Monotonic Duration (e.g. 27.4s)"]
+        J1_DISCONNECT --> J1_END(["Call Session Stored in PostgreSQL"])
+    end
+
+    %% USER JOURNEY 2: MUNICIPAL E-PASS APPLICATION & APPROVAL
+    subgraph JOURNEY2["Journey 2: Municipal E-Pass Application, Verification, Payment & Sanction Receipt"]
+        J2_START(["Citizen Visits CityLinc E-Pass Portal"]) --> J2_LOGIN["Enter Mobile Number & Request OTP"]
+        J2_LOGIN --> J2_OTP{"Verify SMS OTP Token<br>(GIGW 3.0 / CDAC)"}
+        J2_OTP -- "Invalid" --> J2_RETRY["Display Error & Allow Resend"] --> J2_LOGIN
+        J2_OTP -- "Verified" --> J2_DASH["Access Citizen E-Pass Dashboard"]
+
+        J2_DASH --> J2_SELECT["Select Pass Category<br>(Student Concession 66% / General Commuter)"]
+        J2_SELECT --> J2_FORM["Fill Application Form<br>Route Corridor, Origin, Destination, School / College"]
+        J2_FORM --> J2_UPLOAD["Upload Required Documents<br>Passport Photo, Student ID, College Bona-fide"]
+        J2_UPLOAD --> J2_SUBMIT["Submit Application to Municipal Server<br>Generate Unique Application ID & Send SMS Notice"]
+
+        J2_SUBMIT --> J2_CLERK["Municipal Verification Clerk Queue<br>(RBAC Role: Verification Clerk)"]
+        J2_CLERK --> J2_VCHECK{"Verify Student Bona-fide & Documents"}
+        J2_VCHECK -- "Discrepancy / Incomplete" --> J2_REJECT_CLERK["Return to Citizen with Defect Remarks<br>SMS Notification for Re-Upload"] --> J2_UPLOAD
+        J2_VCHECK -- "Verified Authentic" --> J2_FORWARD["Forward Application with Recommendation"]
+
+        J2_FORWARD --> J2_OFFICER["Divisional Transport Officer Queue<br>(RBAC Role: Transport Authority Officer)"]
+        J2_OFFICER --> J2_OCHECK{"Grant Final Municipal Sanction?"}
+        J2_OCHECK -- "Rejected" --> J2_REJECT_OFFICER["Mark Application Rejected with Reason<br>Send Rejection Notice SMS"] --> J2_END_REJ(["Application Closed"])
+        J2_OCHECK -- "Approved" --> J2_SANCTION["Mark Application Approved for Payment<br>Generate Concession Fee Invoice"]
+
+        J2_SANCTION --> J2_PAY_SMS["Send Payment Link SMS to Citizen Mobile"]
+        J2_PAY_SMS --> J2_PAY_PORTAL["Citizen Opens Payment Gateway<br>(Razorpay / BillDesk / UPI / NetBanking)"]
+        J2_PAY_PORTAL --> J2_PAY_STAT{"Transaction Successful?"}
+        J2_PAY_STAT -- "Failed / Cancelled" --> J2_PAY_RETRY["Display Retry Options"] --> J2_PAY_PORTAL
+        J2_PAY_STAT -- "Success" --> J2_RECEIPT["Generate Municipal Sanction E-Receipt<br>Record Transaction in pass_payments"]
+
+        J2_RECEIPT --> J2_QR["Generate Tamper-Evident Encrypted QR E-Pass<br>Citizen Downloads PDF Card to Mobile"]
+        J2_QR --> J2_BOARD["Citizen Boards CityLinc Bus"]
+        J2_BOARD --> J2_SCAN["Bus Conductor Scans QR via Scanner PWA<br>(Offline HMAC Validation of Validity & Route)"]
+        J2_SCAN --> J2_VALID(["Pass Validated — Citizen Travels Peacefully"])
+    end
+          </pre>
+        </div>
+      </div>
+      <div class="card-footer">
+        <div class="footer-desc">
+          <h4>Multi-Stage Workflow Auditing</h4>
+          <p>Detailed step-by-step trace of both core calling and e-pass administration. Every phase transition enforces strict state gates: phone rate verification before session prime, and two-tier human clerk/officer verification before fee payment.</p>
+        </div>
+        <div class="compliance-box">
+          <h5>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+            Audit Trail & Non-Repudiation
+          </h5>
+          <p>Every administrative approval and payment confirmation generates immutable audit records with monotonic clock durations, operator timestamps, and cryptographic transaction reference IDs stored in PostgreSQL.</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+
+  <!-- ========================================================================
+       FULLSCREEN INTERACTIVE LIGHTBOX MODAL (PAN & ZOOM)
+       ======================================================================== -->
+  <div id="lightbox-modal" class="lightbox-modal">
+    <div class="lightbox-header">
+      <div class="lightbox-title">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+        <span id="modal-diagram-title">Interactive Diagram Viewer</span>
+      </div>
+
+      <div class="lightbox-controls">
+        <button class="btn-modal" onclick="zoomOut()" title="Zoom Out (Keyboard: -)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          Zoom Out
+        </button>
+        <div class="zoom-level-pill" id="zoom-level-display">100%</div>
+        <button class="btn-modal" onclick="zoomIn()" title="Zoom In (Keyboard: +)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          Zoom In
+        </button>
+        <button class="btn-modal" onclick="resetZoom()" title="Reset Zoom (Keyboard: 0)">Reset</button>
+        <button class="btn-modal" onclick="downloadModalSVG()" title="Download SVG vector">SVG</button>
+        <button class="btn-modal" onclick="downloadModalPNG()" title="Download High-Res 2x PNG">PNG (2x)</button>
+        <button class="btn-modal close-btn" onclick="closeLightbox()" title="Close Modal (Keyboard: Esc)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          Close
+        </button>
+      </div>
+    </div>
+
+    <div class="lightbox-canvas" id="lightbox-canvas">
+      <div class="lightbox-content" id="lightbox-content"></div>
+      <div class="lightbox-hint">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+        Scroll mouse wheel to Zoom (30% to 400%) &bull; Click and drag to Pan &bull; Press Esc to Close
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ========================================================================
+       CLIENT INTERACTIVITY & DOWNLOAD SCRIPTS
+       ======================================================================== -->
+  <script>
+    // --------------------------------------------------------------------------
+    // 1. MERMAID.JS INITIALIZATION
+    // --------------------------------------------------------------------------
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'neutral',
+      securityLevel: 'loose',
+      fontFamily: 'Segoe UI, -apple-system, sans-serif',
+      fontSize: 14,
+      themeVariables: {
+        primaryColor: '#e8f0ea',
+        primaryTextColor: '#1c2b22',
+        primaryBorderColor: '#2f6b3f',
+        lineColor: '#2f6b3f',
+        secondaryColor: '#fbf3e5',
+        tertiaryColor: '#f7f5ee',
+        noteBkgColor: '#fbf3e5',
+        noteTextColor: '#8c5d17',
+        fontFamily: 'Segoe UI, -apple-system, sans-serif'
+      },
+      flowchart: {
+        curve: 'basis',
+        htmlLabels: true,
+        useMaxWidth: true
+      },
+      er: {
+        useMaxWidth: true
+      }
+    });
+
+    // --------------------------------------------------------------------------
+    // 2. LIGHTBOX INTERACTIVE PAN & ZOOM STATE MACHINE
+    // --------------------------------------------------------------------------
+    const modalState = {
+      activeDiagramId: null,
+      activeTitle: '',
+      scale: 1.0,
+      minScale: 0.3,
+      maxScale: 4.0,
+      scaleStep: 0.15,
+      panX: 0,
+      panY: 0,
+      isDragging: false,
+      startX: 0,
+      startY: 0
+    };
+
+    const modal = document.getElementById('lightbox-modal');
+    const modalCanvas = document.getElementById('lightbox-canvas');
+    const modalContent = document.getElementById('lightbox-content');
+    const modalTitle = document.getElementById('modal-diagram-title');
+    const zoomDisplay = document.getElementById('zoom-level-display');
+
+    function updateTransform() {
+      modalContent.style.transform = `translate(${modalState.panX}px, ${modalState.panY}px) scale(${modalState.scale})`;
+      zoomDisplay.textContent = `${Math.round(modalState.scale * 100)}%`;
+    }
+
+    function openLightbox(diagramId, title) {
+      modalState.activeDiagramId = diagramId;
+      modalState.activeTitle = title;
+      modalTitle.textContent = title;
+
+      const sourceContainer = document.getElementById(diagramId);
+      const svg = sourceContainer.querySelector('svg');
+      if (!svg) {
+        alert('Diagram is still rendering. Please wait a moment and try again.');
+        return;
+      }
+
+      // Clone SVG into lightbox
+      modalContent.innerHTML = '';
+      const clonedSvg = svg.cloneNode(true);
+      clonedSvg.style.maxWidth = 'none';
+      clonedSvg.style.width = '1000px';
+      clonedSvg.style.height = 'auto';
+      modalContent.appendChild(clonedSvg);
+
+      // Reset transform
+      modalState.scale = 1.0;
+      modalState.panX = 0;
+      modalState.panY = 0;
+      updateTransform();
+
+      modal.classList.add('active');
+      document.body.style.overflow = 'hidden';
+    }
+
+    function closeLightbox() {
+      modal.classList.remove('active');
+      document.body.style.overflow = '';
+      modalContent.innerHTML = '';
+    }
+
+    function zoomIn() {
+      modalState.scale = Math.min(modalState.maxScale, modalState.scale + modalState.scaleStep);
+      updateTransform();
+    }
+
+    function zoomOut() {
+      modalState.scale = Math.max(modalState.minScale, modalState.scale - modalState.scaleStep);
+      updateTransform();
+    }
+
+    function resetZoom() {
+      modalState.scale = 1.0;
+      modalState.panX = 0;
+      modalState.panY = 0;
+      updateTransform();
+    }
+
+    // Scroll-to-Zoom Event Listener
+    modalCanvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
+      const newScale = modalState.scale * zoomFactor;
+      if (newScale >= modalState.minScale && newScale <= modalState.maxScale) {
+        modalState.scale = newScale;
+        updateTransform();
+      }
+    }, { passive: false });
+
+    // Drag-to-Pan Mouse Events
+    modalCanvas.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.btn-modal')) return;
+      modalState.isDragging = true;
+      modalState.startX = e.clientX - modalState.panX;
+      modalState.startY = e.clientY - modalState.panY;
+      modalCanvas.style.cursor = 'grabbing';
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!modalState.isDragging) return;
+      modalState.panX = e.clientX - modalState.startX;
+      modalState.panY = e.clientY - modalState.startY;
+      updateTransform();
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (modalState.isDragging) {
+        modalState.isDragging = false;
+        modalCanvas.style.cursor = 'grab';
+      }
+    });
+
+    // Keyboard Shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (!modal.classList.contains('active')) return;
+      if (e.key === 'Escape') closeLightbox();
+      if (e.key === '+' || e.key === '=') zoomIn();
+      if (e.key === '-' || e.key === '_') zoomOut();
+      if (e.key === '0') resetZoom();
+    });
+
+    // --------------------------------------------------------------------------
+    // 3. HIGH-RESOLUTION SVG & PNG EXPORT ENGINE
+    // --------------------------------------------------------------------------
+    function downloadSVG(containerId, filename) {
+      const container = document.getElementById(containerId);
+      const svg = container.querySelector('svg');
+      if (!svg) {
+        alert('SVG not available for export.');
+        return;
+      }
+
+      const serializer = new XMLSerializer();
+      let source = serializer.serializeToString(svg);
+
+      // Add name spaces if missing
+      if (!source.match(/^<svg[^>]+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)) {
+        source = source.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
+      }
+      if (!source.match(/^<svg[^>]+xmlns:xlink="http:\/\/www\.w3\.org\/1999\/xlink"/)) {
+        source = source.replace(/^<svg/, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+      }
+
+      const preamble = '<?xml version="1.0" standalone="no"?>\r\n';
+      const svgBlob = new Blob([preamble, source], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(svgBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    function downloadPNG(containerId, filename) {
+      const container = document.getElementById(containerId);
+      const svg = container.querySelector('svg');
+      if (!svg) {
+        alert('SVG element not found for rendering.');
+        return;
+      }
+
+      const serializer = new XMLSerializer();
+      const svgStr = serializer.serializeToString(svg);
+      const bbox = svg.getBoundingClientRect();
+      const width = Math.max(800, bbox.width || 1200);
+      const height = Math.max(500, bbox.height || 800);
+      const scale = 2.0; // High-resolution 2x canvas
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width * scale;
+      canvas.height = height * scale;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const img = new Image();
+      const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(svgBlob);
+
+      img.onload = function() {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+
+        canvas.toBlob(function(blob) {
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        }, 'image/png');
+      };
+
+      img.src = url;
+    }
+
+    function downloadModalSVG() {
+      if (modalState.activeDiagramId) {
+        downloadSVG(modalState.activeDiagramId, `${modalState.activeDiagramId}.svg`);
+      }
+    }
+
+    function downloadModalPNG() {
+      if (modalState.activeDiagramId) {
+        downloadPNG(modalState.activeDiagramId, `${modalState.activeDiagramId}.png`);
+      }
+    }
+  </script>
+</body>
+</html>

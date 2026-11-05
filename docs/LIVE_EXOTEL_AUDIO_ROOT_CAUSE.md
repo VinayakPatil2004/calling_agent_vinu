@@ -161,3 +161,4 @@ call_restriction_service.register_call_disconnect(
 | Clarification Prompt Spam | `websocket_routes.py` | Noise bursts of 500ms–1200ms returning empty STT triggered repeat prompts instead of silent discard. |
 | Codec Warning in Logs | `voicelink_routes.py` | Confused transport format `"encoding": "base64"` with telephony audio codec. |
 | Call Duration Recorded as 0.0s | `call_restriction_service.py` & `voicelink_routes.py` | Un-awaited coroutine in synchronous disconnect returned hardcoded `0.0s`; missing monotonic clock fallback. |
+
