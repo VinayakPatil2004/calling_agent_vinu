@@ -183,10 +183,11 @@ def wav_to_pcm(wav_bytes: bytes) -> Tuple[bytes, int]:
         return frames, sample_rate
 
 
-def chunk_pcma(pcma_bytes: bytes, chunk_size: int = 320) -> List[bytes]:
+def chunk_pcma(pcma_bytes: bytes, chunk_size: int = 160) -> List[bytes]:
     """
     Splits PCMA audio bytes into uniform chunks for streaming to VoiceLink/Exotel.
-    Exotel specifies chunk sizes must be multiples of 320 bytes (~40ms of 8kHz audio).
+    Default chunk size is 160 bytes (20ms of 8kHz 8-bit mono A-law audio).
+    Padded with A-law silence (0xD5) to guarantee exact uniform frame lengths.
     """
     if not pcma_bytes:
         return []
@@ -194,7 +195,7 @@ def chunk_pcma(pcma_bytes: bytes, chunk_size: int = 320) -> List[bytes]:
     total_len = len(pcma_bytes)
     for i in range(0, total_len, chunk_size):
         chunk = pcma_bytes[i:i + chunk_size]
-        # Pad final chunk with A-law silence (0xD5) to maintain 320-byte alignment
+        # Pad final chunk with A-law silence (0xD5) to maintain exact chunk alignment
         if len(chunk) < chunk_size:
             chunk = chunk + (b"\xD5" * (chunk_size - len(chunk)))
         chunks.append(chunk)
@@ -204,7 +205,8 @@ def chunk_pcma(pcma_bytes: bytes, chunk_size: int = 320) -> List[bytes]:
 def chunk_linear_pcm(pcm_bytes: bytes, chunk_size: int = 3200) -> List[bytes]:
     """
     Splits 16-bit linear PCM audio bytes into uniform chunks for Exotel Voicebot streaming.
-    Exotel requires chunk sizes to be at least 3.2 KB and multiples of 320 bytes (e.g. 3,200 bytes = 100ms of 8kHz 16-bit audio).
+    Exotel requires chunk sizes to be at least 3.2 KB and multiples of 320 bytes (e.g. 3,200 bytes = 200ms of 8kHz 16-bit audio).
+    Padded with 16-bit PCM silence (0x0000) to ensure compliance.
     """
     if not pcm_bytes:
         return []
@@ -212,6 +214,8 @@ def chunk_linear_pcm(pcm_bytes: bytes, chunk_size: int = 3200) -> List[bytes]:
     total_len = len(pcm_bytes)
     for i in range(0, total_len, chunk_size):
         chunk = pcm_bytes[i:i + chunk_size]
+        if len(chunk) < chunk_size:
+            chunk = chunk + (b"\x00" * (chunk_size - len(chunk)))
         remainder = len(chunk) % 320
         if remainder != 0:
             chunk = chunk + (b"\x00" * (320 - remainder))

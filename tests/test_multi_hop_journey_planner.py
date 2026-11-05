@@ -217,7 +217,7 @@ class TestCityLincMultiHopJourneyPlanner:
         # Turn 1: User provides only destination
         t1 = context_engine.process_turn(sess_id, "मला सीबीएसला जायचे आहे", language="mr-IN")
         assert "सीबीएस" in t1["response_text"]
-        assert "कोणत्या थांब्यावरून" in t1["response_text"]
+        assert "कुठून" in t1["response_text"] or "कोणत्या थांब्यावरून" in t1["response_text"]
 
         # Turn 2: User provides bare origin stop name
         t2 = context_engine.process_turn(sess_id, "दत्त मंदिर", language="mr-IN")

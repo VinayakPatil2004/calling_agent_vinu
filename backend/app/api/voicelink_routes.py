@@ -415,11 +415,43 @@ async def voicelink_websocket_stream(websocket: WebSocket):
     # Dedicated single-worker outbound playout queue and playback generation tracking
     playback_queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
     playback_generation: int = 0
+    ws_closing: bool = False
+
+    def is_ws_connected() -> bool:
+        """Returns True if the carrier WebSocket is fully connected and not closing."""
+        return (
+            not ws_closing
+            and websocket.client_state == WebSocketState.CONNECTED
+            and websocket.application_state == WebSocketState.CONNECTED
+        )
+
+    async def _safe_send_json(payload: dict) -> bool:
+        """Safely transmits a JSON event to Exotel over WebSocket, catching and suppressing close race errors."""
+        nonlocal ws_closing
+        if not is_ws_connected():
+            return False
+        try:
+            await websocket.send_json(payload)
+            return True
+        except (RuntimeError, WebSocketDisconnect, Exception) as e:
+            err_msg = str(e).lower()
+            if "close message has been sent" in err_msg or "disconnect" in err_msg or isinstance(e, WebSocketDisconnect):
+                ws_closing = True
+                logger.info(f"[VoiceLinkWS] WebSocket closed gracefully during send: {e}")
+            else:
+                logger.warning(f"[VoiceLinkWS] WebSocket send exception: {e}")
+            return False
 
     # Telemetry and barge-in tracking
     inbound_media_count = 0
     post_cancel_chunk_count = 0
     total_outbound_chunks_sent = 0
+    frame_sequence_counter = 0
+    successful_sends = 0
+    failed_sends = 0
+    last_frame_actual_send_time = 0.0
+    outbound_frames_telemetry: List[Dict[str, Any]] = []  # Ring buffer for per-frame telemetry
+
     outbound_telemetry = {
         "tts_decoded_bytes": 0,
         "outbound_encoded_bytes": 0,
@@ -457,17 +489,17 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             except (asyncio.QueueEmpty, ValueError):
                 break
 
-        if stream_sid and websocket.client_state == WebSocketState.CONNECTED:
-            try:
-                clear_msg = {
-                    "event": "clear",
-                    "stream_sid": stream_sid,
-                    "streamSid": stream_sid
-                }
-                await websocket.send_json(clear_msg)
-                logger.info(f"[VoiceLinkWS] Exotel CLEAR transmitted: stream_sid={stream_sid} at ts={cancel_ts:.3f}")
-            except Exception as e:
-                logger.warning(f"[VoiceLinkWS] Failed to transmit clear event: {e}")
+        # Do not transmit clear event on terminal disconnect / stop / timeout states
+        terminal_reasons = ("call_disconnect", "carrier_stop", "carrier_timeout", "daily_limit_close")
+        if stream_sid and is_ws_connected() and reason not in terminal_reasons and not ws_closing:
+            clear_msg = {
+                "event": "clear",
+                "stream_sid": stream_sid,
+                "streamSid": stream_sid
+            }
+            sent = await _safe_send_json(clear_msg)
+            if sent:
+                logger.info(f"[VoiceLinkWS] Exotel CLEAR transmitted: stream_sid={stream_sid} at ts={cancel_ts:.3f} (reason={reason})")
 
     def _start_playback(pcm8k_bytes: bytes, sid: str, turn_id: int = 0, completion_event: Optional[asyncio.Event] = None):
         """
@@ -501,12 +533,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
         # Linear PCM (SLIN): 3200 bytes per 200ms chunk at 8000 Hz 16-bit mono
         if negotiated_codec == CodecMode.ALAW_8K:
             pcma_bytes = linear_to_alaw(pcm8k_bytes)
-            chunks = []
-            for i in range(0, len(pcma_bytes), 160):
-                c = pcma_bytes[i:i + 160]
-                if len(c) < 160:
-                    c = c + (b"\xD5" * (160 - len(c)))  # Pad with A-law silence
-                chunks.append(c)
+            chunks = chunk_pcma(pcma_bytes, chunk_size=160)
             chunk_dur = 0.020
         else:
             chunks = chunk_linear_pcm(pcm8k_bytes, chunk_size=3200)
@@ -555,6 +582,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
         Maintains correct is_bot_speaking lifecycle through final chunk transmission and acoustic tail.
         """
         nonlocal is_bot_speaking, post_cancel_chunk_count, total_outbound_chunks_sent
+        nonlocal frame_sequence_counter, successful_sends, failed_sends, last_frame_actual_send_time
         next_deadline = time.monotonic()
         while True:
             try:
@@ -572,7 +600,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                         comp_event.set()
                     continue
 
-                if websocket.client_state != WebSocketState.CONNECTED:
+                if not is_ws_connected():
                     playback_queue.task_done()
                     if comp_event:
                         comp_event.set()
@@ -592,24 +620,57 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 else:
                     telephony_vad.record_outbound_chunk(vad_state, chunk)
 
+                frame_sequence_counter += 1
+                frame_seq = frame_sequence_counter
+                scheduled_ts = next_deadline
+                actual_send_ts = time.time()
+                gap_ms = (actual_send_ts - last_frame_actual_send_time) * 1000.0 if last_frame_actual_send_time > 0 else 0.0
+                last_frame_actual_send_time = actual_send_ts
+
                 b64_str = base64.b64encode(chunk).decode("ascii")
-                try:
-                    await websocket.send_json({
-                        "event": "media",
-                        "stream_sid": sid,
-                        "streamSid": sid,
-                        "media": {"payload": b64_str}
-                    })
+                sent_ok = await _safe_send_json({
+                    "event": "media",
+                    "stream_sid": sid,
+                    "streamSid": sid,
+                    "media": {"payload": b64_str}
+                })
+                completion_ts = time.time()
+
+                if sent_ok:
+                    successful_sends += 1
                     total_outbound_chunks_sent += 1
                     outbound_telemetry["outbound_frames_sent"] += 1
-                    now_ts = time.time()
                     if outbound_telemetry["first_frame_send_ts"] == 0.0:
-                        outbound_telemetry["first_frame_send_ts"] = now_ts
-                    outbound_telemetry["last_frame_send_ts"] = now_ts
-                except Exception as send_err:
+                        outbound_telemetry["first_frame_send_ts"] = actual_send_ts
+                    outbound_telemetry["last_frame_send_ts"] = actual_send_ts
+                else:
+                    failed_sends += 1
                     outbound_telemetry["outbound_send_failures"] += 1
-                    logger.error(f"[VoiceLinkWS] Outbound frame transmission failure for stream={sid}: {send_err}")
+                    logger.warning(f"[VoiceLinkWS] Outbound frame transmission failed for stream={sid} seq={frame_seq}")
+
+                telemetry_record = {
+                    "frame_sequence": frame_seq,
+                    "frame_bytes": len(chunk),
+                    "scheduled_send_time": scheduled_ts,
+                    "actual_send_time": actual_send_ts,
+                    "send_completion_time": completion_ts,
+                    "inter_frame_gap_ms": round(gap_ms, 2),
+                    "successful_send_count": successful_sends,
+                    "failed_send_count": failed_sends,
+                    "websocket_state": "CONNECTED" if is_ws_connected() else "DISCONNECTED",
+                    "playback_generation": gen,
+                    "cancellation_reason": outbound_telemetry.get("playback_cancellation_reason"),
+                }
+                outbound_frames_telemetry.append(telemetry_record)
+                if len(outbound_frames_telemetry) > 200:
+                    outbound_frames_telemetry.pop(0)
+
                 playback_queue.task_done()
+
+                if not sent_ok or not is_ws_connected():
+                    if comp_event:
+                        comp_event.set()
+                    break
 
                 # Monotonic clock pacing prevents cumulative Windows asyncio.sleep timer drift
                 next_deadline += chunk_dur
@@ -652,13 +713,17 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 active_turn_cancel_event.set()
             if current_speech_task and not current_speech_task.done():
                 current_speech_task.cancel()
-            if stream_sid and websocket.client_state == WebSocketState.CONNECTED:
-                await websocket.send_json({
+            if stream_sid and is_ws_connected():
+                await _safe_send_json({
                     "event": "stop",
                     "stream_sid": stream_sid,
                     "streamSid": stream_sid
                 })
+            ws_closing = True
+            try:
                 await websocket.close(code=4008, reason="Max call duration reached (180s)")
+            except Exception:
+                pass
         except Exception as e:
             logger.debug(f"[VoiceLinkWS] Error during timeout close for {cid}: {e}")
 
@@ -829,6 +894,8 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 sample_rate = int(media_format.get("sample_rate") or media_format.get("sampleRate") or 8000)
                 channels = int(media_format.get("channels") or 1)
 
+                configured_codec = getattr(settings, "TELEPHONY_STREAM_CODEC", "audio/x-alaw").lower()
+
                 if "alaw" in raw_codec or "pcma" in raw_codec or "alaw" in transport_encoding or "pcma" in transport_encoding:
                     negotiated_codec = CodecMode.ALAW_8K
                     codec_locked = True
@@ -836,23 +903,20 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     negotiated_codec = CodecMode.LINEAR_PCM16_8K
                     codec_locked = True
                 elif transport_encoding == "base64":
-                    # Standard Exotel Voicebot Stream protocol: Base64 payload carrying 8kHz mono G.711 A-law
-                    negotiated_codec = CodecMode.ALAW_8K
-                    codec_locked = True
+                    if "pcm" in configured_codec or "l16" in configured_codec:
+                        negotiated_codec = CodecMode.LINEAR_PCM16_8K
+                    else:
+                        negotiated_codec = CodecMode.ALAW_8K
+                    codec_locked = False  # Adaptive: lock on first inbound media frame packet size
                     logger.info(
                         f"[VoiceLinkWS] Transport encoding='base64' detected (sample_rate={sample_rate}, channels={channels}). "
-                        f"Permanently locked session audio codec to {negotiated_codec}."
+                        f"Initialized session audio codec to {negotiated_codec} (adaptive lock enabled)."
                     )
                 elif raw_codec != "" or transport_encoding != "":
-                    logger.warning(
-                        f"[VoiceLinkWS] Unrecognized audio format (codec='{raw_codec}', encoding='{transport_encoding}'). "
-                        f"Defaulting to standard telephony audio/x-alaw."
-                    )
-                    negotiated_codec = CodecMode.ALAW_8K
+                    negotiated_codec = CodecMode.LINEAR_PCM16_8K if ("pcm" in configured_codec or "l16" in configured_codec) else CodecMode.ALAW_8K
                     codec_locked = True
                 else:
-                    # Missing metadata in start event; default to configured Exotel stream contract (audio/x-alaw)
-                    negotiated_codec = CodecMode.ALAW_8K
+                    negotiated_codec = CodecMode.LINEAR_PCM16_8K if ("pcm" in configured_codec or "l16" in configured_codec) else CodecMode.ALAW_8K
                     codec_locked = False
 
                 logger.info(
@@ -881,13 +945,17 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     except Exception as e:
                         logger.error(f"[VoiceLinkWS] Failed to stream Marathi limit audio: {e}")
 
-                    if websocket.client_state == WebSocketState.CONNECTED:
-                        await websocket.send_json({
+                    if stream_sid and is_ws_connected():
+                        await _safe_send_json({
                             "event": "stop",
                             "stream_sid": stream_sid,
                             "streamSid": stream_sid
                         })
+                    ws_closing = True
+                    try:
                         await websocket.close(code=4003, reason="Daily limit exceeded")
+                    except Exception:
+                        pass
                     return
 
                 # Register connected call with active duration watchdog
@@ -897,13 +965,17 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     on_timeout_callback=_enforce_carrier_timeout
                 )
                 if not reg.allowed:
-                    if websocket.client_state == WebSocketState.CONNECTED:
-                        await websocket.send_json({
+                    if stream_sid and is_ws_connected():
+                        await _safe_send_json({
                             "event": "stop",
                             "stream_sid": stream_sid,
                             "streamSid": stream_sid
                         })
+                    ws_closing = True
+                    try:
                         await websocket.close(code=4003, reason="Daily limit exceeded")
+                    except Exception:
+                        pass
                     return
 
                 call_registered = True
@@ -950,14 +1022,14 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 if pkt_size == 0:
                     continue
 
-                # Lock codec permanently if start event had no format metadata
+                # Lock codec permanently if start event had no format metadata or was adaptive base64
                 if not codec_locked:
-                    if pkt_size == 640:
-                        negotiated_codec = CodecMode.LINEAR_PCM16_8K
-                    else:
+                    if pkt_size == 160:
                         negotiated_codec = CodecMode.ALAW_8K
+                    elif pkt_size in (320, 640, 1600, 3200) or pkt_size % 320 == 0:
+                        negotiated_codec = CodecMode.LINEAR_PCM16_8K
                     codec_locked = True
-                    logger.info(f"[VoiceLinkWS] Codec permanently locked to {negotiated_codec} on frame 1")
+                    logger.info(f"[VoiceLinkWS] Codec adaptively locked to {negotiated_codec} on inbound frame 1 (pkt_size={pkt_size}B)")
 
                 # Decode according to locked session codec
                 if negotiated_codec == CodecMode.ALAW_8K:
@@ -1128,6 +1200,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
     except Exception as e:
         logger.error(f"[VoiceLinkWS] WebSocket exception for {call_id}: {e}", exc_info=True)
     finally:
+        ws_closing = True
         await _cancel_current_playback(reason="call_disconnect")
         if active_turn_cancel_event:
             active_turn_cancel_event.set()
