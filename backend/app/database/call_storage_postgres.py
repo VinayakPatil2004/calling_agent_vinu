@@ -367,8 +367,9 @@ class PostgresCallStorageEngine:
 
                 # Calculate actual duration
                 duration = 0.0
-                if session_rec.connected_at:
-                    conn_dt = session_rec.connected_at
+                ref_dt = session_rec.connected_at or session_rec.created_at
+                if ref_dt:
+                    conn_dt = ref_dt
                     if conn_dt.tzinfo is None:
                         conn_dt = conn_dt.replace(tzinfo=timezone.utc)
                     duration = max(0.0, (now_utc - conn_dt).total_seconds())

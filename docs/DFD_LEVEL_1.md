@@ -268,3 +268,4 @@ flowchart TD
 | **D4** | Transit Network Graph | `stations`, `routes`, `route_stops`, `timetable_trips`, `stop_aliases`, `places`, `place_aliases` | Physical bus stops, routes, hop sequences, departures, landmark coordinates | Static master data (updated on GTFS release) |
 | **D5** | Fare & Pass Catalogue | `fare_rules`, `bus_pass_products` | 32 distance tariff slabs, daily/monthly pass prices, concession rules | Static master data (updated on municipal tariff changes) |
 | **D6** | System Telemetry | `system_errors` | Component, error type, error message, Python stack traces | Rotated every 90 days |
+

@@ -377,7 +377,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
                     # 2. Ambient noise burst returning empty transcript -> Silent discard!
                     approx_dur = duration_ms if duration_ms is not None else 0
-                    if (approx_dur > 0 and approx_dur < 500) or len(audio_bytes) < 1200:
+                    if (approx_dur > 0 and approx_dur < 1200) or len(audio_bytes) < 4800:
                         logger.info(
                             f"[STT Empty Burst Discarded] Latency: {stt_latency_ms:.1f}ms | "
                             f"Duration: {approx_dur}ms | Bytes: {len(audio_bytes)} | Silent reset."
@@ -385,8 +385,8 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                         await safe_send_json({"type": "status", "status": "listening"})
                         continue
 
-                    # 3. User spoke genuine duration but speech was unclear -> Controlled polite retry (max 2)
-                    if session.consecutive_empty_count < 2:
+                    # 3. User spoke genuine duration but speech was unclear -> Controlled polite retry (max 1)
+                    if session.consecutive_empty_count < 1:
                         session.consecutive_empty_count += 1
                         user_msg = (
                             stt_result.get(f"user_message_{curr_lang[:2]}") or

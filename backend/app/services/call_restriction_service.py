@@ -7,6 +7,7 @@ Enforces business rules:
 - Fail-closed concurrency safety.
 """
 import asyncio
+import time
 import inspect
 import logging
 from dataclasses import dataclass
@@ -78,6 +79,7 @@ class CallRestrictionService:
         self._timeout_callbacks: Dict[str, Callable[[str], Awaitable[None]]] = {}
         self._warning_callbacks: Dict[str, Callable[[str], Awaitable[None]]] = {}
         self._terminated_calls: Dict[str, Tuple[float, str]] = {}
+        self._call_start_times: Dict[str, float] = {}
 
     def normalize_mobile(self, raw_phone: str):
         """Validates and normalizes phone number to E.164."""
@@ -385,6 +387,7 @@ class CallRestrictionService:
                 )
 
             logger.info(f"[RateLimit] Browser session CONNECTED: id={provider_call_id} (quota unaffected)")
+            self._call_start_times[provider_call_id] = time.monotonic()
             self.schedule_call_timeout(
                 provider_call_id,
                 timeout_seconds=self.max_duration_sec,
@@ -459,6 +462,7 @@ class CallRestrictionService:
                 f"[RateLimit] Call CONNECTED: id={provider_call_id} | caller={masked} | "
                 f"Today: {count}/{self.max_daily_calls} | Remaining: {remaining} | Status: {status_code}"
             )
+            self._call_start_times[provider_call_id] = time.monotonic()
             # Schedule 180-second server-side duration enforcement with graceful pre-timeout notification
             self.schedule_call_timeout(
                 provider_call_id,
@@ -637,6 +641,9 @@ class CallRestrictionService:
                 termination_reason=termination_reason
             )
 
+        start_mono = self._call_start_times.pop(provider_call_id, None)
+        fallback_dur = max(0.0, time.monotonic() - start_mono) if start_mono is not None else 0.0
+
         if hasattr(self.storage, "record_call_termination") and inspect.iscoroutinefunction(self.storage.record_call_termination):
             try:
                 loop = asyncio.get_running_loop()
@@ -645,14 +652,16 @@ class CallRestrictionService:
                     provider_call_id=provider_call_id,
                     termination_reason=termination_reason
                 ))
-                success, duration, status = True, 0.0, "terminated"
+                success, duration, status = True, fallback_dur, "terminated"
             except RuntimeError:
-                success, duration, status = False, 0.0, "no_event_loop"
+                success, duration, status = False, fallback_dur, "no_event_loop"
         else:
             success, duration, status = self.storage.record_call_termination(
                 provider_call_id,
                 termination_reason=termination_reason
             )
+            if duration <= 0.0 and fallback_dur > 0.0:
+                duration = round(fallback_dur, 2)
 
         self._terminated_calls[provider_call_id] = (duration, status)
         logger.info(
@@ -676,6 +685,22 @@ class CallRestrictionService:
         self._timeout_callbacks.pop(provider_call_id, None)
         self._warning_callbacks.pop(provider_call_id, None)
 
+        if provider_call_id in self._terminated_calls:
+            prev_dur, _ = self._terminated_calls[provider_call_id]
+            logger.info(
+                f"[CallDuration] Call {provider_call_id} already terminated: "
+                f"Duration: {prev_dur:.1f}s | Reason: {termination_reason} | Status: already_terminated"
+            )
+            return CallDisconnectResult(
+                success=True,
+                status="already_terminated",
+                duration_seconds=prev_dur,
+                termination_reason=termination_reason
+            )
+
+        start_mono = self._call_start_times.pop(provider_call_id, None)
+        fallback_dur = max(0.0, time.monotonic() - start_mono) if start_mono is not None else 0.0
+
         if hasattr(self.storage, "record_call_termination") and inspect.iscoroutinefunction(self.storage.record_call_termination):
             success, duration, status = await self.storage.record_call_termination(
                 session_id=provider_call_id,
@@ -688,6 +713,10 @@ class CallRestrictionService:
                 termination_reason=termination_reason
             )
 
+        if duration <= 0.0 and fallback_dur > 0.0:
+            duration = round(fallback_dur, 2)
+
+        self._terminated_calls[provider_call_id] = (duration, status)
         logger.info(
             f"[CallDuration] Disconnect registered (async) for {provider_call_id}: "
             f"Duration: {duration:.1f}s | Reason: {termination_reason} | Status: {status}"

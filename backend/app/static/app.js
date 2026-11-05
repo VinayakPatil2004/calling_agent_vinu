@@ -41,8 +41,8 @@ const state = {
   minValidSpeechDurationMs: 250,     // Minimum valid speech duration (protects short responses like "हो", "Yes")
   minValidBlobBytes: 800,            // Minimum container blob size to reject empty/truncated noise bursts
   bargeInThreshold: 0.046,           // Balanced RMS threshold for barge-in (above AEC echo, catches normal speech)
-  bargeInGracePeriodMs: 160,         // Short grace period (160ms) allowing browser AEC to converge on speaker onset
-  bargeInRequiredFrames: 2,          // Sustained frames required for barge-in (2 frames = ~33ms)
+  bargeInGracePeriodMs: 250,         // Grace period (250ms) allowing browser AEC to converge on speaker onset
+  bargeInRequiredFrames: 4,          // Sustained frames required for barge-in (4 frames = ~66ms)
   silenceThresholdMs: 1000,          // Duration of silence to finalize utterance
   minUtteranceMs: 400,               // Minimum duration of speech before finalizing
   maxUtteranceMs: 15000,             // Maximum duration before forcing utterance cutoff
@@ -1493,12 +1493,12 @@ function renderVisualizer() {
       }
 
       const isEarlyPlayback = (timeSincePlayback < state.bargeInGracePeriodMs);
-      const isStrongSpeech = (rms >= effectiveBargeThreshold * 1.35); // e.g. >= 0.062
+      const isStrongSpeech = (rms >= effectiveBargeThreshold * 1.45); // Clear voice well above acoustic echo
 
-      // Allow interruption if past grace period (160ms) OR if user speech is loud/strong
+      // Allow interruption if past grace period (250ms) with 4 frames OR if strong speech sustained for >= 3 frames
       if (!isEarlyPlayback || isStrongSpeech) {
         state.bargeInConsecutiveFrames++;
-        if (state.bargeInConsecutiveFrames >= state.bargeInRequiredFrames || (isStrongSpeech && state.bargeInConsecutiveFrames >= 1)) {
+        if (state.bargeInConsecutiveFrames >= state.bargeInRequiredFrames || (isStrongSpeech && state.bargeInConsecutiveFrames >= 3)) {
           state.bargeInConsecutiveFrames = 0;
           triggerBargeIn(true);
           return;

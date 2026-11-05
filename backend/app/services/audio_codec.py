@@ -116,6 +116,39 @@ def resample_16k_to_8k(pcm16k_bytes: bytes) -> bytes:
     return struct.pack(f"<{len(out)}h", *out)
 
 
+def resample_to_8k(pcm_bytes: bytes, source_rate: int) -> bytes:
+    """
+    Downsamples or adapts 16-bit mono PCM of any common sample rate (8k, 16k, 24k, etc.) to 8,000 Hz.
+    Direct integer optimizations for 16kHz and 24kHz; linear interpolation for arbitrary rates.
+    """
+    if not pcm_bytes:
+        return b""
+    if source_rate == 8000:
+        return pcm_bytes
+    if source_rate == 16000:
+        return resample_16k_to_8k(pcm_bytes)
+    count = len(pcm_bytes) // 2
+    if count == 0:
+        return b""
+    usable = pcm_bytes[:count * 2]
+    samples = struct.unpack(f"<{count}h", usable)
+    if source_rate == 24000:
+        out = [(samples[i] + samples[i + 1] + samples[i + 2]) // 3 for i in range(0, count - 2, 3)]
+        return struct.pack(f"<{len(out)}h", *out)
+
+    num_out = int(count * 8000 / source_rate)
+    ratio = source_rate / 8000.0
+    out = []
+    for i in range(num_out):
+        src_idx = i * ratio
+        idx0 = int(src_idx)
+        idx1 = min(idx0 + 1, count - 1)
+        frac = src_idx - idx0
+        val = int(samples[idx0] * (1.0 - frac) + samples[idx1] * frac)
+        out.append(max(-32768, min(32767, val)))
+    return struct.pack(f"<{len(out)}h", *out)
+
+
 def pcm_to_wav(pcm_bytes: bytes, sample_rate: int = 16000) -> bytes:
     """
     Wraps raw 16-bit signed mono PCM bytes in a standard RIFF WAV container.
@@ -133,12 +166,20 @@ def pcm_to_wav(pcm_bytes: bytes, sample_rate: int = 16000) -> bytes:
 def wav_to_pcm(wav_bytes: bytes) -> Tuple[bytes, int]:
     """
     Unwraps raw 16-bit mono PCM audio and sample rate from a RIFF WAV container.
+    Guarantees mono output by downmixing stereo channels if present.
     Returns (raw_pcm_bytes, sample_rate).
     """
     buffer = io.BytesIO(wav_bytes)
     with wave.open(buffer, "rb") as wf:
         sample_rate = wf.getframerate()
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
         frames = wf.readframes(wf.getnframes())
+        if n_channels == 2 and sampwidth == 2:
+            count = len(frames) // 4
+            samples = struct.unpack(f"<{count * 2}h", frames[:count * 4])
+            mono = [(samples[i * 2] + samples[i * 2 + 1]) // 2 for i in range(count)]
+            return struct.pack(f"<{count}h", *mono), sample_rate
         return frames, sample_rate
 
 

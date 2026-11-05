@@ -163,3 +163,4 @@ The complete physical DDL is maintained in [`docs/DDL_SCHEMA.sql`](file:///d:/Ca
 ```bash
 psql -h <host> -U <user> -d <database> -f docs/DDL_SCHEMA.sql
 ```
+

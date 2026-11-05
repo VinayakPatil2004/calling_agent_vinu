@@ -283,7 +283,7 @@ class CallStorageEngine:
 
             # Calculate actual duration
             duration = 0.0
-            connected_at_str = row["connected_at"]
+            connected_at_str = row["connected_at"] or row["created_at"]
             if connected_at_str:
                 try:
                     conn_dt = datetime.fromisoformat(connected_at_str)

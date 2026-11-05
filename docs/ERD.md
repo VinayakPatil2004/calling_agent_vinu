@@ -319,3 +319,4 @@ erDiagram
 | `routes` | `route_stops` | 1 to 1..N | `route_stops.route_id` | `CASCADE` |
 | `routes` | `timetable_trips` | 1 to 0..N | `timetable_trips.route_id` | `CASCADE` |
 | `places` | `place_aliases` | 1 to 0..N | `place_aliases.place_id` | `CASCADE` |
+

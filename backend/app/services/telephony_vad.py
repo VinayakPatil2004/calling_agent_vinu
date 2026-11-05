@@ -59,6 +59,7 @@ class TelephonyVADState:
         self.last_interrupt_time: float = 0.0
         self.playback_start_time: float = 0.0
         self.playback_last_chunk_time: float = 0.0
+        self.playback_expected_rms: float = 0.0
         self.recent_outbound_history: List[Tuple[float, float]] = []  # (timestamp, rms)
         self.inbound_frame_count: int = 0
 
@@ -82,18 +83,21 @@ class TelephonyVAD:
         self.SNR_RATIO_NORMAL = 2.0
         self.SNR_RATIO_BARGEIN = 2.5
         self.ECHO_COUPLING_FACTOR = 0.045  # Mobile phone acoustic echo coupling (~-27 dB)
-        self.MAX_ECHO_FLOOR = 550.0        # Max realistic telecom echo floor
+        self.MAX_ECHO_FLOOR = 520.0        # Max realistic telecom echo floor
         self.ECHO_MARGIN_FACTOR = 1.15     # 15% margin above echo floor
-        self.PLAYBACK_GUARD_SEC = 0.220    # 220ms grace window at start of bot speech
+        self.PLAYBACK_GUARD_SEC = 0.250    # 250ms grace window at start of bot speech
         self.INTERRUPT_COOLDOWN_SEC = 0.400 # 400ms cooldown after an interruption
-        self.REQUIRED_BARGEIN_CONSECUTIVE_FRAMES = 3  # 3 frames (~120ms of 40ms audio)
+        self.REQUIRED_BARGEIN_CONSECUTIVE_FRAMES = 3  # 3 frames (~60ms of 20ms audio, ~120ms of 40ms audio)
         self.SILENCE_DURATION_ENDPOINT_SEC = 0.440  # 440ms authoritative trailing silence duration
 
-    def record_playback_start(self, state: TelephonyVADState) -> None:
-        """Records the timestamp when bot playback began."""
+    def record_playback_start(self, state: TelephonyVADState, expected_rms: float = 0.0) -> None:
+        """Records the timestamp when bot playback began and expected playback RMS."""
         now = time.time()
         state.playback_start_time = now
         state.playback_last_chunk_time = now
+        state.playback_expected_rms = expected_rms
+        if expected_rms > 0.0:
+            state.recent_outbound_history.append((now, expected_rms))
 
     def record_outbound_chunk(self, state: TelephonyVADState, outbound_pcm8k: bytes) -> None:
         """Tracks the energy envelope of outbound chunks sent to Exotel."""
@@ -106,11 +110,17 @@ class TelephonyVAD:
         state.recent_outbound_history = [(t, r) for t, r in state.recent_outbound_history if t >= cutoff]
 
     def _get_recent_outbound_rms(self, state: TelephonyVADState) -> float:
-        """Returns the peak outbound RMS in the telecom round-trip window (150ms-600ms ago)."""
+        """
+        Returns the peak outbound RMS in the telecom round-trip window (0ms-700ms ago).
+        Includes the expected playback RMS for immediate protection on frame 1.
+        """
         now = time.time()
-        # Look back 0.05s to 0.65s for acoustic echo arrival
-        valid = [r for t, r in state.recent_outbound_history if (now - 0.65) <= t <= (now - 0.05)]
-        return max(valid) if valid else 0.0
+        # Look back 0.0s to 0.70s for acoustic echo arrival
+        valid = [r for t, r in state.recent_outbound_history if (now - 0.70) <= t <= now]
+        peak = max(valid) if valid else 0.0
+        if peak == 0.0 and state.playback_expected_rms > 0.0:
+            peak = state.playback_expected_rms
+        return peak
 
     def analyze_frame_features(
         self,
@@ -184,17 +194,26 @@ class TelephonyVAD:
 
         # Acoustic echo estimation based on recent outbound TTS playout
         # Applies during active bot speech and across the carrier acoustic playback tail (200ms)
-        has_recent_playback = is_bot_speaking or (now - state.playback_last_chunk_time) < 0.200
+        time_since_chunk = now - state.playback_last_chunk_time
+        is_in_playback_tail = (time_since_chunk < 0.200)
+        has_recent_playback = is_bot_speaking or is_in_playback_tail
         outbound_peak_rms = self._get_recent_outbound_rms(state) if has_recent_playback else 0.0
-        echo_floor = min(self.MAX_ECHO_FLOOR, outbound_peak_rms * self.ECHO_COUPLING_FACTOR)
+
+        if is_bot_speaking:
+            echo_floor = min(self.MAX_ECHO_FLOOR, outbound_peak_rms * self.ECHO_COUPLING_FACTOR)
+        elif is_in_playback_tail and outbound_peak_rms > 0.0:
+            decay = max(0.0, 1.0 - (time_since_chunk / 0.200))
+            echo_floor = min(self.MAX_ECHO_FLOOR, outbound_peak_rms * self.ECHO_COUPLING_FACTOR * decay)
+        else:
+            echo_floor = 0.0
 
         # Compute dynamic threshold
         if is_bot_speaking:
             in_guard_window = (now - state.playback_start_time) < self.PLAYBACK_GUARD_SEC
             in_cooldown = (now - state.last_interrupt_time) < self.INTERRUPT_COOLDOWN_SEC
 
-            # During initial 220ms playback startup, require higher energy margin (500 RMS) to ignore line power-on transients
-            effective_min = 500.0 if in_guard_window else self.MIN_BARGEIN_RMS_BASE
+            # During initial 250ms playback startup, require higher energy margin above echo floor
+            effective_min = max(600.0, echo_floor * 1.20) if in_guard_window else self.MIN_BARGEIN_RMS_BASE
             threshold = max(
                 effective_min,
                 state.noise_floor * self.SNR_RATIO_BARGEIN,
@@ -230,10 +249,12 @@ class TelephonyVAD:
                 state.accumulated_candidate_sec += frame_duration_sec
                 state.preroll_buffer_16k.extend(pcm16k)
 
-                # Require sustained candidate speech (~100-120ms) before confirming barge-in
+                # Require sustained candidate speech (~100-120ms):
+                # 3 frames of 40ms (~120ms) or 5 frames of 20ms (~100ms)
+                req_frames = 5 if frame_duration_sec < 0.030 else self.REQUIRED_BARGEIN_CONSECUTIVE_FRAMES
                 if (
-                    state.consecutive_candidate_frames >= self.REQUIRED_BARGEIN_CONSECUTIVE_FRAMES
-                    or state.accumulated_candidate_sec >= 0.100
+                    state.consecutive_candidate_frames >= req_frames
+                    or state.accumulated_candidate_sec >= 0.095
                 ):
                     is_barge_in = True
                     state.last_interrupt_time = now
@@ -248,6 +269,7 @@ class TelephonyVAD:
                 # Reset candidate counter on drop below threshold
                 state.consecutive_candidate_frames = 0
                 state.accumulated_candidate_sec = 0.0
+                state.preroll_buffer_16k.clear()
                 state.preroll_buffer_16k.clear()
 
         # ----------------------------------------------------------------------

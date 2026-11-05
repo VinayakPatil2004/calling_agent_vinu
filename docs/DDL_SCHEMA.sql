@@ -374,3 +374,4 @@ CREATE TABLE IF NOT EXISTS bus_pass_products (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bus_pass_lookup ON bus_pass_products (pass_type, is_active);
+
