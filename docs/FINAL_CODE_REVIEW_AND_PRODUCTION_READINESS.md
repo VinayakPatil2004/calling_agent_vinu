@@ -162,3 +162,4 @@ Before opening the phone lines to the public, perform this 5-step live smoke tes
    - **Call 1 (Greeting & Route):** Say "नमस्कार", listen to greeting, then ask "CBS ते पंचवटी बस कधी आहे?". Verify instant accurate route timetable.
    - **Call 2 (Barge-in Interruption):** While the bot is reciting a long timetable, speak loudly "भाडं किती आहे?". Verify bot halts playback within 200ms and immediately responds with ticket fare.
    - **Call 3 (Daily Limit & Clean Hangup):** Make 3 calls from the same phone number. On the 4th call, verify the Marathi daily limit message plays completely before the call hangs up cleanly.
+
