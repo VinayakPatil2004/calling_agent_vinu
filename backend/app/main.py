@@ -104,14 +104,18 @@ async def serve_index():
 
 @app.get("/health")
 async def health_check():
-    """Health check endpoint."""
+    """Health check endpoint with active database connectivity check."""
+    from backend.app.database.session import check_database_health
+    db_ok, _ = await check_database_health()
     return {
         "status": "healthy",
         "service": settings.PROJECT_NAME,
+        "database_connected": db_ok,
         "sarvam_api_key_configured": settings.has_sarvam_key,
         "timetables_loaded": len(knowledge_service.timetables),
         "routes_loaded": len(knowledge_service.routes_by_number)
     }
+
 
 
 

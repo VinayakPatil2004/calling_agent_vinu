@@ -60,7 +60,7 @@ class Settings:
     MAX_CONNECTED_CALLS_PER_DAY: int = int(os.getenv("MAX_CONNECTED_CALLS_PER_DAY", "3"))
     MAX_CALL_DURATION_SECONDS: int = int(os.getenv("MAX_CALL_DURATION_SECONDS", "180"))
     CALL_LIMIT_RESET_TIMEZONE: str = os.getenv("CALL_LIMIT_RESET_TIMEZONE", "Asia/Kolkata")
-    TELEPHONY_STREAM_CODEC: str = os.getenv("TELEPHONY_STREAM_CODEC", os.getenv("EXOTEL_STREAM_CODEC", "audio/x-alaw")).strip().lower()
+    TELEPHONY_STREAM_CODEC: str = os.getenv("TELEPHONY_STREAM_CODEC", os.getenv("EXOTEL_STREAM_CODEC", "audio/l16")).strip().lower()
     TELEPHONY_AUTH_TOKEN: str = os.getenv("TELEPHONY_AUTH_TOKEN", "").strip()
     VOICELINK_AUTH_TOKEN: str = os.getenv("VOICELINK_AUTH_TOKEN", os.getenv("TELEPHONY_AUTH_TOKEN", "")).strip()
     VOICELINK_INBOUND_DID: str = os.getenv("VOICELINK_INBOUND_DID", "919484957050").strip()

@@ -159,3 +159,23 @@ async def get_db_session(max_retries: int = 3, retry_delay: float = 0.5) -> Asyn
                 raise
         except Exception:
             raise
+
+
+async def check_database_health() -> Tuple[bool, Optional[str]]:
+    """
+    Actively checks PostgreSQL database connectivity by executing a lightweight SELECT 1.
+    Returns (True, None) if healthy.
+    Returns (False, error_message) if connection fails or tenant pooler is unreachable.
+    Does not raise exceptions.
+    """
+    from sqlalchemy import text
+    try:
+        engine = get_async_engine()
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        return True, None
+    except Exception as e:
+        err_msg = str(e)
+        logger.error(f"[DatabaseHealth] Health check failed: {err_msg}")
+        return False, err_msg
+

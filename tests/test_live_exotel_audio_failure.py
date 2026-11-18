@@ -26,6 +26,7 @@ from unittest.mock import patch, AsyncMock
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
+from backend.app.core.config import settings
 from backend.app.services.audio_codec import (
     linear_to_alaw,
     alaw_to_linear,
@@ -37,7 +38,12 @@ from backend.app.services.audio_codec import (
     calculate_pcm_rms
 )
 from backend.app.services.telephony_vad import telephony_vad, TelephonyVADState
-from backend.app.services.call_restriction_service import call_restriction_service
+from backend.app.services.call_restriction_service import (
+    call_restriction_service,
+    CallRestrictionService,
+    CallCheckResult,
+    CallConnectResult,
+)
 
 
 def make_harmonic_speech_frame(amp: int = 750, freq: int = 210, count: int = 320, sample_rate: int = 8000) -> bytes:
@@ -165,7 +171,7 @@ async def test_4_websocket_frame_delivery_and_telemetry():
 
 @pytest.mark.asyncio
 async def test_5_codec_metadata_base64_negotiation_no_warning():
-    """Verify that Exotel's transport format {'encoding': 'base64'} is correctly locked to audio/x-alaw."""
+    """Verify that Exotel's transport format {'encoding': 'base64'} is correctly locked to configured codec."""
     client = TestClient(app)
     stream_id = "test_base64_transport"
     caller = "+919876543298"
@@ -185,7 +191,8 @@ async def test_5_codec_metadata_base64_negotiation_no_warning():
         msg = ws.receive_json()
         assert msg["event"] == "media"
         payload = base64.b64decode(msg["media"]["payload"])
-        assert len(payload) == 160
+        expected_len = 3200 if ("pcm" in settings.TELEPHONY_STREAM_CODEC or "l16" in settings.TELEPHONY_STREAM_CODEC) else 160
+        assert len(payload) == expected_len
 
 
 # ==============================================================================
@@ -284,14 +291,17 @@ def test_9_short_marathi_responses_detectable():
 # ==============================================================================
 
 @pytest.mark.asyncio
-async def test_10_correct_27_second_call_duration():
+async def test_10_correct_27_second_call_duration(tmp_path):
     """Verify that monotonic clock fallback calculates accurate call duration (e.g. 27.4s, not 0.0s)."""
     unique_suffix = f"{int(time.time() * 1000)}"
     provider_id = f"call_dur_{unique_suffix}"
     caller = f"+9198{int(unique_suffix[-8:]):08d}"
 
+    from backend.app.database.call_storage import CallStorageEngine
+    test_service = CallRestrictionService(storage=CallStorageEngine(tmp_path / "test_calls.db"))
+
     # Register connected call
-    res = await call_restriction_service.register_connected_call(
+    res = await test_service.register_connected_call(
         provider_call_id=provider_id,
         caller_phone=caller,
         channel="telephony"
@@ -299,12 +309,12 @@ async def test_10_correct_27_second_call_duration():
     assert res.allowed is True
 
     # Simulate storage returning 0.0 duration (the P0 bug condition where connected_at was missing)
-    with patch.object(call_restriction_service.storage, "record_call_termination", new=AsyncMock(return_value=(True, 0.0, "terminated"))):
+    with patch.object(test_service.storage, "record_call_termination", return_value=(True, 0.0, "terminated")):
         # Simulate 27.4 seconds of call duration by adjusting the internal monotonic start time
-        call_restriction_service._call_start_times[provider_id] = time.monotonic() - 27.4
+        test_service._call_start_times[provider_id] = time.monotonic() - 27.4
 
         # Disconnect
-        result = await call_restriction_service.register_call_disconnect_async(
+        result = await test_service.register_call_disconnect_async(
             provider_call_id=provider_id,
             termination_reason="carrier_disconnect"
         )
@@ -318,20 +328,23 @@ async def test_10_correct_27_second_call_duration():
 # ==============================================================================
 
 @pytest.mark.asyncio
-async def test_11_duplicate_disconnect_idempotency():
+async def test_11_duplicate_disconnect_idempotency(tmp_path):
     """Verify that duplicate disconnect calls return the cached duration idempotently."""
     unique_suffix = f"{int(time.time() * 1000)}"
     provider_id = f"call_idemp_{unique_suffix}"
     caller = f"+9198{int(unique_suffix[-8:]):08d}"
 
-    await call_restriction_service.register_connected_call(
+    from backend.app.database.call_storage import CallStorageEngine
+    test_service = CallRestrictionService(storage=CallStorageEngine(tmp_path / "test_calls.db"))
+
+    await test_service.register_connected_call(
         provider_call_id=provider_id,
         caller_phone=caller,
         channel="telephony"
     )
 
-    res1 = await call_restriction_service.register_call_disconnect_async(provider_id)
-    res2 = await call_restriction_service.register_call_disconnect_async(provider_id)
+    res1 = await test_service.register_call_disconnect_async(provider_id)
+    res2 = await test_service.register_call_disconnect_async(provider_id)
 
     assert res1.duration_seconds == res2.duration_seconds
     assert res1.status == "terminated"
@@ -349,47 +362,56 @@ async def test_12_multiple_consecutive_turns_after_interruption():
     stream_id = "test_multi_turn_stream"
     caller = "+919876543295"
 
-    with client.websocket_connect("/api/telephony/exotel/stream") as ws:
-        # Start call
-        ws.send_json({
-            "event": "start",
-            "stream_sid": stream_id,
-            "start": {
-                "stream_sid": stream_id,
-                "call_sid": "call_multi_turn_01",
-                "from": caller,
-                "media_format": {"encoding": "audio/x-alaw", "sample_rate": 8000}
-            }
-        })
-
-        # Receive greeting media
-        msg = ws.receive_json()
-        assert msg["event"] == "media"
-
-        # Advance past 250ms guard window
-        await asyncio.sleep(0.260)
-
-        # Trigger barge-in
-        speech_frame = linear_to_alaw(make_harmonic_speech_frame(amp=800, count=160))
-        b64_speech = base64.b64encode(speech_frame).decode("ascii")
-        for _ in range(5):
+    with patch.object(
+        call_restriction_service,
+        "check_daily_call_limit_async",
+        new=AsyncMock(return_value=CallCheckResult(allowed=True, status="allowed", connected_count=1, remaining_calls=2, message=""))
+    ), patch.object(
+        call_restriction_service,
+        "register_connected_call",
+        new=AsyncMock(return_value=CallConnectResult(allowed=True, status="connected", connected_count=1, remaining_calls=2, max_duration_seconds=180, message=""))
+    ):
+        with client.websocket_connect("/api/telephony/exotel/stream") as ws:
+            # Start call
             ws.send_json({
-                "event": "media",
+                "event": "start",
                 "stream_sid": stream_id,
-                "media": {"payload": b64_speech}
+                "start": {
+                    "stream_sid": stream_id,
+                    "call_sid": "call_multi_turn_01",
+                    "from": caller,
+                    "media_format": {"encoding": "audio/x-alaw", "sample_rate": 8000}
+                }
             })
 
-        # Expect clear event
-        clear_received = False
-        for _ in range(30):
-            try:
-                m = ws.receive_json()
-                if m.get("event") == "clear":
-                    clear_received = True
-                    break
-            except Exception:
-                break
-        assert clear_received is True, "Barge-in must trigger clear event"
+            # Receive greeting media
+            msg = ws.receive_json()
+            assert msg["event"] == "media"
 
-        # Hang up cleanly
-        ws.send_json({"event": "stop", "stream_sid": stream_id})
+            # Advance past 250ms guard window
+            await asyncio.sleep(0.260)
+
+            # Trigger barge-in
+            speech_frame = linear_to_alaw(make_harmonic_speech_frame(amp=800, count=160))
+            b64_speech = base64.b64encode(speech_frame).decode("ascii")
+            for _ in range(5):
+                ws.send_json({
+                    "event": "media",
+                    "stream_sid": stream_id,
+                    "media": {"payload": b64_speech}
+                })
+
+            # Expect clear event
+            clear_received = False
+            for _ in range(30):
+                try:
+                    m = ws.receive_json()
+                    if m.get("event") == "clear":
+                        clear_received = True
+                        break
+                except Exception:
+                    break
+            assert clear_received is True, "Barge-in must trigger clear event"
+
+            # Hang up cleanly
+            ws.send_json({"event": "stop", "stream_sid": stream_id})

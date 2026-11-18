@@ -214,8 +214,6 @@ def chunk_linear_pcm(pcm_bytes: bytes, chunk_size: int = 3200) -> List[bytes]:
     total_len = len(pcm_bytes)
     for i in range(0, total_len, chunk_size):
         chunk = pcm_bytes[i:i + chunk_size]
-        if len(chunk) < chunk_size:
-            chunk = chunk + (b"\x00" * (chunk_size - len(chunk)))
         remainder = len(chunk) % 320
         if remainder != 0:
             chunk = chunk + (b"\x00" * (320 - remainder))
@@ -231,3 +229,18 @@ def calculate_pcm_rms(pcm_bytes: bytes) -> float:
     samples = struct.unpack(f"<{count}h", pcm_bytes)
     sum_sq = sum(s * s for s in samples)
     return (sum_sq / count) ** 0.5
+
+
+def calculate_chunk_duration(chunk_bytes: bytes, codec: str = "audio/l16") -> float:
+    """
+    Calculates exact real-time playback duration in seconds for an audio chunk.
+    - Linear PCM 16-bit (8000 Hz, mono): len(chunk) / 16000.0 (2 bytes per sample at 8000 samples/sec)
+    - G.711 A-law / PCMA (8000 Hz, mono): len(chunk) / 8000.0 (1 byte per sample at 8000 samples/sec)
+    """
+    if not chunk_bytes:
+        return 0.0
+    codec_lower = str(codec).lower()
+    if "alaw" in codec_lower or "pcma" in codec_lower:
+        return len(chunk_bytes) / 8000.0
+    return len(chunk_bytes) / 16000.0
+

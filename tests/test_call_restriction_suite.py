@@ -483,27 +483,28 @@ async def test_p_q_user_disconnect_and_idempotency(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_r_websocket_disconnect_cleans_up():
+async def test_r_websocket_disconnect_cleans_up(tmp_path):
     """
     Test R: Browser / WebSocket disconnect before 180 seconds -> Server cleans up timeout task.
     """
     import random
-    client = TestClient(app)
-    user_phone = f"+9198{random.randint(10000000, 99999999)}"
-
-    with client.websocket_connect(f"/ws/conversation?caller_id={user_phone}") as ws:
-        msg = ws.receive_json()
-        assert msg["type"] == "ready"
-        session_id = msg["session_id"]
-
-        from backend.app.services.call_restriction_service import call_restriction_service
-        # Timer should be scheduled for this session_id
-        assert session_id in call_restriction_service._active_timeouts
-
-    # Disconnect happened when exiting 'with' block
-    await asyncio.sleep(0.05)
     from backend.app.services.call_restriction_service import call_restriction_service
-    assert session_id not in call_restriction_service._active_timeouts
+    test_storage = CallStorageEngine(db_path=tmp_path / "test_ws_calls.db")
+    with patch.object(call_restriction_service, "storage", test_storage):
+        client = TestClient(app)
+        user_phone = f"+9198{random.randint(10000000, 99999999)}"
+
+        with client.websocket_connect(f"/ws/conversation?caller_id={user_phone}") as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "ready"
+            session_id = msg["session_id"]
+
+            # Timer should be scheduled for this session_id
+            assert session_id in call_restriction_service._active_timeouts
+
+        # Disconnect happened when exiting 'with' block
+        await asyncio.sleep(0.05)
+        assert session_id not in call_restriction_service._active_timeouts
 
 
 @pytest.mark.asyncio
@@ -625,49 +626,52 @@ async def test_t_server_restart_recovery(tmp_path):
 # 10. TELEPHONY WEBHOOK HTTP ENDPOINTS TESTS
 # ==============================================================================
 
-def test_telephony_inbound_and_status_endpoints():
+def test_telephony_inbound_and_status_endpoints(tmp_path):
     """
     Verify /api/telephony/inbound, /api/telephony/status, and /api/telephony/usage HTTP endpoints.
     """
     import random
-    client = TestClient(app)
-    uid = random.randint(10000000, 99999999)
-    user = f"+9198{uid}"
-    c1, c2, c3, c4 = f"tel_{uid}_1", f"tel_{uid}_2", f"tel_{uid}_3", f"tel_{uid}_4"
+    from backend.app.services.call_restriction_service import call_restriction_service
+    test_storage = CallStorageEngine(db_path=tmp_path / "test_telephony_endpoints.db")
+    with patch.object(call_restriction_service, "storage", test_storage):
+        client = TestClient(app)
+        uid = random.randint(10000000, 99999999)
+        user = f"+9198{uid}"
+        c1, c2, c3, c4 = f"tel_{uid}_1", f"tel_{uid}_2", f"tel_{uid}_3", f"tel_{uid}_4"
 
-    # Inbound check before any calls
-    res_inbound_1 = client.post("/api/telephony/inbound", json={"caller_id": user, "call_id": c1})
-    assert res_inbound_1.status_code == 200
-    assert res_inbound_1.json()["action"] == "connect"
+        # Inbound check before any calls
+        res_inbound_1 = client.post("/api/telephony/inbound", json={"caller_id": user, "call_id": c1})
+        assert res_inbound_1.status_code == 200
+        assert res_inbound_1.json()["action"] == "connect"
 
-    # Simulate Call 1 answered
-    res_stat_1 = client.post("/api/telephony/status", json={"call_id": c1, "caller_id": user, "call_status": "answered"})
-    assert res_stat_1.status_code == 200
-    assert res_stat_1.json()["allowed"] is True
-    assert res_stat_1.json()["count"] == 1
+        # Simulate Call 1 answered
+        res_stat_1 = client.post("/api/telephony/status", json={"call_id": c1, "caller_id": user, "call_status": "answered"})
+        assert res_stat_1.status_code == 200
+        assert res_stat_1.json()["allowed"] is True
+        assert res_stat_1.json()["count"] == 1
 
-    # Simulate Call 2 answered
-    res_stat_2 = client.post("/api/telephony/status", json={"call_id": c2, "caller_id": user, "call_status": "answered"})
-    assert res_stat_2.json()["allowed"] is True
-    assert res_stat_2.json()["count"] == 2
+        # Simulate Call 2 answered
+        res_stat_2 = client.post("/api/telephony/status", json={"call_id": c2, "caller_id": user, "call_status": "answered"})
+        assert res_stat_2.json()["allowed"] is True
+        assert res_stat_2.json()["count"] == 2
 
-    # Simulate Call 3 answered
-    res_stat_3 = client.post("/api/telephony/status", json={"call_id": c3, "caller_id": user, "call_status": "answered"})
-    assert res_stat_3.json()["allowed"] is True
-    assert res_stat_3.json()["count"] == 3
+        # Simulate Call 3 answered
+        res_stat_3 = client.post("/api/telephony/status", json={"call_id": c3, "caller_id": user, "call_status": "answered"})
+        assert res_stat_3.json()["allowed"] is True
+        assert res_stat_3.json()["count"] == 3
 
-    # Now 4th inbound call attempt -> must be rejected with Marathi limit message
-    res_inbound_4 = client.post("/api/telephony/inbound", json={"caller_id": user, "call_id": c4})
-    assert res_inbound_4.status_code == 200
-    data_4 = res_inbound_4.json()
-    assert data_4["action"] == "reject"
-    assert data_4["reason"] == "busy"
-    assert data_4["message"] == DAILY_LIMIT_EXCEEDED_MESSAGE_MR
+        # Now 4th inbound call attempt -> must be rejected with Marathi limit message
+        res_inbound_4 = client.post("/api/telephony/inbound", json={"caller_id": user, "call_id": c4})
+        assert res_inbound_4.status_code == 200
+        data_4 = res_inbound_4.json()
+        assert data_4["action"] == "reject"
+        assert data_4["reason"] == "busy"
+        assert data_4["message"] == DAILY_LIMIT_EXCEEDED_MESSAGE_MR
 
-    # Query usage quota
-    res_usage = client.get(f"/api/telephony/usage?phone={user}")
-    assert res_usage.status_code == 200
-    usage_data = res_usage.json()
-    assert usage_data["connected_today"] == 3
-    assert usage_data["remaining_calls"] == 0
+        # Query usage quota
+        res_usage = client.get(f"/api/telephony/usage?phone={user}")
+        assert res_usage.status_code == 200
+        usage_data = res_usage.json()
+        assert usage_data["connected_today"] == 3
+        assert usage_data["remaining_calls"] == 0
     assert usage_data["allowed"] is False

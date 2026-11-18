@@ -855,5 +855,10 @@ class PostgresCallStorageEngine:
         async with self._get_factory()() as session:
             return await _execute(session)
 
+    async def check_health(self) -> Tuple[bool, Optional[str]]:
+        """Actively checks database connectivity using SELECT 1."""
+        from backend.app.database.session import check_database_health
+        return await check_database_health()
+
 # Global singleton instance
 postgres_call_storage = PostgresCallStorageEngine()

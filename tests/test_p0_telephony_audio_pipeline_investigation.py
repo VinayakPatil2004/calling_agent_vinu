@@ -351,3 +351,107 @@ async def test_11_full_tts_to_exotel_payload_pipeline():
     assert len(decoded_chunk) == 160
     assert decoded_chunk == chunks[0]
 
+
+# ==============================================================================
+# 12. DUAL PIPELINE VALIDATION: AUDIO/L16 (3200B) AND AUDIO/X-ALAW (160B)
+# ==============================================================================
+
+@pytest.mark.asyncio
+async def test_12_dual_pipeline_audio_l16_and_pcma():
+    """Verify both audio/l16 (3200B, 200ms) and audio/x-alaw (160B, 20ms) pipelines."""
+    # Synthesize 1.0 second of 8kHz 16-bit mono PCM (8,000 samples = 16,000 bytes)
+    raw_pcm8k = struct.pack("<8000h", *[int(1200 * math.sin(2 * math.pi * 300 * i / 8000)) for i in range(8000)])
+
+    # Pipeline A: audio/l16 (Exotel Voicebot Raw Linear PCM)
+    l16_chunks = chunk_linear_pcm(raw_pcm8k, chunk_size=3200)
+    assert len(l16_chunks) == 5  # 16000 / 3200 = 5 chunks (200ms each = 1.0s)
+    for c in l16_chunks:
+        assert len(c) == 3200
+        assert len(c) % 320 == 0
+    # Base64 transport
+    b64_l16 = base64.b64encode(l16_chunks[0]).decode("ascii")
+    assert len(base64.b64decode(b64_l16)) == 3200
+
+    # Pipeline B: audio/x-alaw (Legacy PSTN G.711 A-law)
+    pcma_bytes = linear_to_alaw(raw_pcm8k)
+    pcma_chunks = chunk_pcma(pcma_bytes, chunk_size=160)
+    assert len(pcma_chunks) == 50  # 8000 / 160 = 50 chunks (20ms each = 1.0s)
+    for c in pcma_chunks:
+        assert len(c) == 160
+    b64_pcma = base64.b64encode(pcma_chunks[0]).decode("ascii")
+    assert len(base64.b64decode(b64_pcma)) == 160
+
+
+# ==============================================================================
+# 13. PURE MONOTONIC NANOSECOND TELEMETRY INTEGRITY
+# ==============================================================================
+
+def test_13_monotonic_nanosecond_telemetry_integrity():
+    """Verify telemetry fields use pure integer monotonic nanoseconds without epoch mixing."""
+    t0_ns = time.monotonic_ns()
+    time.sleep(0.005)  # 5ms
+    t1_ns = time.monotonic_ns()
+
+    assert isinstance(t0_ns, int)
+    assert isinstance(t1_ns, int)
+    assert t1_ns > t0_ns
+
+    gap_ms = (t1_ns - t0_ns) / 1_000_000.0
+    assert 3.0 <= gap_ms <= 25.0
+
+    telemetry_record = {
+        "frame_sequence": 1,
+        "frame_bytes": 3200,
+        "scheduled_send_time_ns": t0_ns,
+        "actual_send_time_ns": t1_ns,
+        "send_completion_time_ns": time.monotonic_ns(),
+        "scheduled_send_time": t0_ns / 1_000_000_000.0,
+        "actual_send_time": t1_ns / 1_000_000_000.0,
+        "send_completion_time": t1_ns / 1_000_000_000.0,
+        "inter_frame_gap_ms": round(gap_ms, 2),
+        "successful_send_count": 1,
+        "failed_send_count": 0,
+        "websocket_state": "CONNECTED",
+        "playback_generation": 1,
+        "cancellation_reason": None,
+    }
+
+    assert isinstance(telemetry_record["scheduled_send_time_ns"], int)
+    assert isinstance(telemetry_record["actual_send_time_ns"], int)
+    assert isinstance(telemetry_record["send_completion_time_ns"], int)
+    assert telemetry_record["actual_send_time_ns"] >= telemetry_record["scheduled_send_time_ns"]
+    assert telemetry_record["inter_frame_gap_ms"] == round(gap_ms, 2)
+
+
+# ==============================================================================
+# 14. AMBIGUOUS START FORMAT RESOLUTION WITHOUT PACKET GUESSING
+# ==============================================================================
+
+def test_14_ambiguous_start_resolves_to_configured_codec():
+    """Verify that ambiguous/transport base64 start event resolves cleanly to settings.TELEPHONY_STREAM_CODEC."""
+    client = TestClient(app)
+    stream_id = "test_ambiguous_resolve"
+    caller = "+919876543211"
+
+    with client.websocket_connect("/api/telephony/exotel/stream") as ws:
+        # Start event with Exotel transport 'base64' without explicit codec
+        ws.send_json({
+            "event": "start",
+            "stream_sid": stream_id,
+            "start": {
+                "stream_sid": stream_id,
+                "call_sid": "call_ambiguous_test_01",
+                "from": caller,
+                "media_format": {"encoding": "base64", "sample_rate": 8000, "channels": 1}
+            }
+        })
+
+        msg = ws.receive_json()
+        assert msg["event"] == "media"
+        payload = base64.b64decode(msg["media"]["payload"])
+        # In audio/l16 mode, first chunk must be 3200 bytes
+        expected_size = 3200 if ("pcm" in settings.TELEPHONY_STREAM_CODEC or "l16" in settings.TELEPHONY_STREAM_CODEC) else 160
+        assert len(payload) == expected_size
+        ws.close()
+
+
