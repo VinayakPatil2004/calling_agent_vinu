@@ -162,7 +162,9 @@ Senior AI Developer / Lead Architect च्या सर्वोच्च न�
 
 ### २. स्वयंचलित चाचणी पुरावा (Automated Test Evidence):
 - **संपूर्ण पायथन टेस्ट सूट (`python -m pytest -q`)**:
-  - **२५२ Passed, १ deselected in १४.११s (१० पट वेगवान एक्झिक्युशन).**
+  - **२७९ Passed, १ deselected in १०.१३s (२५ नवीन सिटीझन हेल्पलाइन सिनेरिओ चाचण्यांसह १००% ग्रीन).**
+- **प्रवासी हेल्पलाइन ऑडिट (`python scripts/benchmarks/citizen_scenario_audit.py`)**:
+  - **सर्व ३४/३४ सामान्य नागरी प्रश्न (१००% अचूकता, ०.०% Hallucination).**
 - **फ्रंटएंड MediaRecorder जीवनचक्र (`node tests/test_app_capture_lifecycle.js`)**:
   - **सर्व १५ निकष (Req 1-15) आणि सर्व ७ सिनेरियो (A-G) १००% Passed.**
 
