@@ -8,6 +8,7 @@ from typing import Dict, Any, Optional
 import httpx
 from backend.app.core.config import settings
 from backend.app.core.exceptions import SarvamAPIError
+from backend.app.services.circuit_breaker import sarvam_circuit_breaker
 
 logger = logging.getLogger("citylinc.sarvam.stt")
 
@@ -53,6 +54,18 @@ class SarvamSTTClient:
                 "language_code": "mr-IN",
                 "is_simulation": True,
                 "note": "Configure SARVAM_API_KEY in backend/.env for live cloud transcription."
+            }
+
+        # Check Circuit Breaker
+        if not sarvam_circuit_breaker.can_execute():
+            logger.warning("Sarvam Circuit Breaker is OPEN. Bypassing external STT call.")
+            return {
+                "transcript": "",
+                "language_code": language_code,
+                "error": "circuit_open",
+                "user_message_mr": "तुमचा आवाज स्पष्ट ऐकू आला नाही. कृपया पुन्हा बोला.",
+                "user_message_hi": "आपकी आवाज़ साफ़ सुनाई नहीं दी। कृपया दोबारा बोलें।",
+                "user_message_en": "I couldn't hear you clearly. Please try again."
             }
 
         headers = {
@@ -124,7 +137,7 @@ class SarvamSTTClient:
             data["language_code"] = "unknown"
 
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=4.0) as client:
                 response = await client.post(
                     self.endpoint,
                     headers=headers,
@@ -133,7 +146,6 @@ class SarvamSTTClient:
                 )
                 
                 # Gracefully handle Sarvam 400 Bad Request ("Failed to read the file, please check the audio format.")
-                # Do NOT retry the same unreadable file on 400. Return friendly localized prompt.
                 if response.status_code == 400:
                     err_text = response.text
                     logger.warning(f"Sarvam STT returned 400 Bad Request for {actual_filename} ({len(audio_bytes)} bytes): {err_text}")
@@ -150,17 +162,20 @@ class SarvamSTTClient:
                 if response.status_code != 200:
                     err_msg = f"Sarvam STT failed with status {response.status_code}: {response.text}"
                     logger.error(err_msg)
+                    sarvam_circuit_breaker.record_failure(status_code=response.status_code, error_message=err_msg)
                     return {
                         "transcript": "",
                         "language_code": language_code,
                         "error": "api_error",
                         "status_code": response.status_code,
-                        "sarvam_error": response.text
+                        "sarvam_error": response.text,
+                        "user_message_mr": "तुमचा आवाज स्पष्ट ऐकू आला नाही. कृपया पुन्हा बोला."
                     }
 
                 res_json = response.json()
                 transcript = res_json.get("transcript", "").strip()
                 detected_lang = res_json.get("language_code", language_code)
+                sarvam_circuit_breaker.record_success()
                 
                 transcript_len = len(transcript)
                 word_count = len(transcript.split())
@@ -173,19 +188,23 @@ class SarvamSTTClient:
 
         except httpx.TimeoutException as e:
             logger.error(f"Timeout calling Sarvam STT: {e}")
+            sarvam_circuit_breaker.record_failure(status_code=504, error_message=str(e))
             return {
                 "transcript": "",
                 "language_code": language_code,
                 "error": "timeout",
-                "details": str(e)
+                "details": str(e),
+                "user_message_mr": "तुमचा आवाज स्पष्ट ऐकू आला नाही. कृपया पुन्हा बोला."
             }
         except httpx.RequestError as e:
             logger.error(f"Network error calling Sarvam STT: {e}")
+            sarvam_circuit_breaker.record_failure(status_code=502, error_message=str(e))
             return {
                 "transcript": "",
                 "language_code": language_code,
                 "error": "api_error",
-                "details": str(e)
+                "details": str(e),
+                "user_message_mr": "तुमचा आवाज स्पष्ट ऐकू आला नाही. कृपया पुन्हा बोला."
             }
 
 # Global singleton

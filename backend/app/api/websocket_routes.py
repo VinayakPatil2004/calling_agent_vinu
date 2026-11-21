@@ -396,6 +396,12 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     if out_format == "audio/mp3":
                         out_format = "audio/mpeg"
 
+                    if not audio_output:
+                        from backend.app.services.audio_cache import audio_cache
+                        matched_key = audio_cache.match_text_to_key(speech_text)
+                        _, audio_output = audio_cache.get_wav_audio(matched_key)
+                        out_format = "audio/wav"
+
                     # Check interruption before sending audio
                     if session.is_interrupted or current_turn != session.current_turn_id:
                         logger.info(f"Turn {current_turn} canceled before sending audio.")
@@ -414,9 +420,19 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     })
 
                 except Exception as e:
-                    logger.error(f"TTS synthesis error: {e}")
-                    await websocket.send_json({"type": "error", "message": f"TTS synthesis error: {str(e)}"})
-                    await websocket.send_json({"type": "status", "status": "idle"})
+                    logger.error(f"TTS synthesis error: {e}. Falling back to pre-rendered cache.")
+                    from backend.app.services.audio_cache import audio_cache
+                    matched_key = audio_cache.match_text_to_key(speech_text)
+                    _, audio_output = audio_cache.get_wav_audio(matched_key)
+                    session.add_assistant_message(reply, current_turn)
+                    await websocket.send_json({"type": "status", "status": "speaking"})
+                    await websocket.send_json({
+                        "type": "audio",
+                        "audio": audio_output,
+                        "format": "audio/wav",
+                        "turn_id": current_turn,
+                        "language": detected_lang
+                    })
 
             # 5. Direct Text Input
             elif event_type == "text":
@@ -472,21 +488,43 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     "language": detected_lang
                 })
 
-                tts_result = await tts_client.synthesize(text=speech_text, language_code=detected_lang)
-                session.add_assistant_message(reply, current_turn)
+                try:
+                    tts_result = await tts_client.synthesize(text=speech_text, language_code=detected_lang)
+                    session.add_assistant_message(reply, current_turn)
 
-                tts_format = tts_result.get("format", "audio/mpeg")
-                if tts_format == "audio/mp3":
-                    tts_format = "audio/mpeg"
+                    tts_format = tts_result.get("format", "audio/mpeg")
+                    if tts_format == "audio/mp3":
+                        tts_format = "audio/mpeg"
 
-                await websocket.send_json({"type": "status", "status": "speaking"})
-                await websocket.send_json({
-                    "type": "audio",
-                    "audio": tts_result.get("audio_base64", ""),
-                    "format": tts_format,
-                    "turn_id": current_turn,
-                    "language": detected_lang
-                })
+                    audio_payload = tts_result.get("audio_base64", "")
+                    if not audio_payload:
+                        from backend.app.services.audio_cache import audio_cache
+                        matched_key = audio_cache.match_text_to_key(speech_text)
+                        _, audio_payload = audio_cache.get_wav_audio(matched_key)
+                        tts_format = "audio/wav"
+
+                    await websocket.send_json({"type": "status", "status": "speaking"})
+                    await websocket.send_json({
+                        "type": "audio",
+                        "audio": audio_payload,
+                        "format": tts_format,
+                        "turn_id": current_turn,
+                        "language": detected_lang
+                    })
+                except Exception as tts_err:
+                    logger.error(f"Text-mode TTS error: {tts_err}. Falling back to pre-rendered audio cache.")
+                    from backend.app.services.audio_cache import audio_cache
+                    matched_key = audio_cache.match_text_to_key(speech_text)
+                    _, audio_payload = audio_cache.get_wav_audio(matched_key)
+                    session.add_assistant_message(reply, current_turn)
+                    await websocket.send_json({"type": "status", "status": "speaking"})
+                    await websocket.send_json({
+                        "type": "audio",
+                        "audio": audio_payload,
+                        "format": "audio/wav",
+                        "turn_id": current_turn,
+                        "language": detected_lang
+                    })
 
     except WebSocketDisconnect:
         logger.info(f"WebSocket client disconnected: {session.session_id}")

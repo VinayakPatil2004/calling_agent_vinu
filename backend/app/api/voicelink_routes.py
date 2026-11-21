@@ -454,8 +454,18 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                                 "media": {"payload": base64.b64encode(chunk).decode("ascii")}
                             })
                             await asyncio.sleep(0.04)
+                    else:
+                        raise ValueError("Empty greeting audio from synthesizer")
                 except Exception as e:
-                    logger.debug(f"[VoiceLinkWS] Greeting playback error: {e}")
+                    logger.warning(f"[VoiceLinkWS] Greeting playback fallback: {e}")
+                    from backend.app.services.audio_cache import audio_cache, SYSTEM_GREETING_MR
+                    for chunk in audio_cache.get_pcma_chunks(SYSTEM_GREETING_MR):
+                        await websocket.send_json({
+                            "event": "media",
+                            "stream_sid": stream_sid,
+                            "media": {"payload": base64.b64encode(chunk).decode("ascii")}
+                        })
+                        await asyncio.sleep(0.04)
 
             # ------------------------------------------------------------------
             # EVENT: MEDIA (Caller G.711 A-law PCMA Audio Chunks)
@@ -521,8 +531,27 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                                         "media": {"payload": base64.b64encode(chunk).decode("ascii")}
                                     })
                                     await asyncio.sleep(0.04)
+                            elif stream_sid:
+                                from backend.app.services.audio_cache import audio_cache
+                                matched_k = audio_cache.match_text_to_key(speech_text)
+                                for chunk in audio_cache.get_pcma_chunks(matched_k):
+                                    await websocket.send_json({
+                                        "event": "media",
+                                        "stream_sid": stream_sid,
+                                        "media": {"payload": base64.b64encode(chunk).decode("ascii")}
+                                    })
+                                    await asyncio.sleep(0.04)
                     except Exception as e:
                         logger.error(f"[VoiceLinkWS] Error processing caller speech: {e}", exc_info=True)
+                        if stream_sid:
+                            from backend.app.services.audio_cache import audio_cache, SYSTEM_SERVICE_UNAVAILABLE_MR
+                            for chunk in audio_cache.get_pcma_chunks(SYSTEM_SERVICE_UNAVAILABLE_MR):
+                                await websocket.send_json({
+                                    "event": "media",
+                                    "stream_sid": stream_sid,
+                                    "media": {"payload": base64.b64encode(chunk).decode("ascii")}
+                                })
+                                await asyncio.sleep(0.04)
 
             # ------------------------------------------------------------------
             # EVENT: CLEAR / DTMF / BARGE-IN
