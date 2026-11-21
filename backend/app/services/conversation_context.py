@@ -117,6 +117,16 @@ class ContextEngine:
         if session_id in self.sessions:
             del self.sessions[session_id]
 
+    def cleanup_expired(self, ttl_seconds: float = 900) -> int:
+        """Removes transit contexts inactive longer than ttl_seconds."""
+        now = time.time()
+        expired = [sid for sid, ctx in list(self.sessions.items()) if (now - ctx.last_active) > ttl_seconds]
+        for sid in expired:
+            self.clear_context(sid)
+        if expired:
+            logger.info(f"[ContextEngine] Purged {len(expired)} expired transit contexts.")
+        return len(expired)
+
     def _response(
         self,
         msg: str,

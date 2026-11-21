@@ -82,6 +82,23 @@ class CallStorageEngine:
                 CREATE INDEX IF NOT EXISTS idx_call_records_active 
                 ON call_records (status);
                 """)
+
+                # 3. Active sessions table for multi-worker shared session store
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS active_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    caller_phone TEXT,
+                    client_ip TEXT,
+                    language TEXT NOT NULL DEFAULT 'mr-IN',
+                    session_data TEXT NOT NULL,
+                    last_active REAL NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_active_sessions_last_active 
+                ON active_sessions (last_active);
+                """)
         finally:
             conn.close()
 
@@ -324,6 +341,51 @@ class CallStorageEngine:
             )
             rows = cur.fetchall()
             return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def get_expired_connected_calls(self) -> List[Dict[str, Any]]:
+        """
+        Retrieves all currently connected calls whose deadline_at has passed.
+        Used by the database watchdog for multi-worker safe call termination.
+        """
+        now_iso = get_utc_now().isoformat()
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT provider_call_id, caller_hash, caller_masked, connected_at, deadline_at "
+                "FROM call_records WHERE status='connected' AND deadline_at IS NOT NULL AND deadline_at <= ?",
+                (now_iso,)
+            )
+            rows = cur.fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def prune_old_records(self, days: int = 60) -> int:
+        """
+        Prunes call records and daily counters older than the specified retention period.
+        Performs incremental vacuum to reclaim database pages.
+        Returns the count of purged call records.
+        """
+        cutoff_dt = get_utc_now() - timedelta(days=days)
+        cutoff_iso = cutoff_dt.isoformat()
+        cutoff_ist_date = cutoff_dt.strftime("%Y-%m-%d")
+
+        conn = self._get_connection()
+        try:
+            with conn:
+                cur = conn.cursor()
+                cur.execute("DELETE FROM call_records WHERE created_at < ?", (cutoff_iso,))
+                deleted_count = cur.rowcount
+                cur.execute("DELETE FROM daily_call_counters WHERE ist_date < ?", (cutoff_ist_date,))
+            try:
+                conn.execute("PRAGMA incremental_vacuum;")
+            except Exception:
+                pass
+            logger.info(f"[CallStorage] Pruned {deleted_count} call records older than {days} days.")
+            return deleted_count
         finally:
             conn.close()
 

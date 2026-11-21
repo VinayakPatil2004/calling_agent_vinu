@@ -127,6 +127,60 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
             return
 
         call_registered = True
+    else:
+        # Phase 4.1: Enforce daily session limit and duration cap for anonymous web users
+        client_ip = (
+            websocket.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            or (websocket.client.host if websocket.client else "127.0.0.1")
+        )
+        session.client_ip = client_ip
+        from backend.app.services.call_restriction_service import (
+            call_restriction_service,
+            WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR
+        )
+        web_check = call_restriction_service.check_web_daily_limit(client_ip)
+        if not web_check.allowed:
+            logger.warning(f"WebSocket web client {client_ip} exceeded daily limit ({web_check.connected_count}/{settings.MAX_WEB_SESSIONS_PER_IP_PER_DAY})")
+            await websocket.send_json({
+                "type": "call_rejected",
+                "reason": "daily_limit_exceeded",
+                "message": web_check.message or WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR,
+                "limit": settings.MAX_WEB_SESSIONS_PER_IP_PER_DAY,
+                "current_count": web_check.connected_count
+            })
+            await websocket.close(code=4003, reason="Daily call limit exceeded")
+            return
+
+        async def _enforce_web_ws_timeout(call_id: str):
+            try:
+                logger.info(f"Web session duration limit ({settings.MAX_WEB_DURATION_SECONDS}s) reached for {call_id}")
+                await websocket.send_json({
+                    "type": "call_terminated",
+                    "reason": "max_duration_exceeded",
+                    "message": f"वेब सत्राची कमाल वेळ मर्यादा ({settings.MAX_WEB_DURATION_SECONDS // 60} मिनिटे) संपली आहे."
+                })
+                await websocket.close(code=4008, reason="Max web duration exceeded")
+            except Exception as e:
+                logger.debug(f"Error closing timed-out web websocket {call_id}: {e}")
+
+        web_reg = await call_restriction_service.register_connected_web_session(
+            session_id=session.session_id,
+            client_ip=client_ip,
+            on_timeout_callback=_enforce_web_ws_timeout
+        )
+        if not web_reg.allowed:
+            logger.warning(f"WebSocket web client {client_ip} atomic register rejected ({web_reg.connected_count}/{settings.MAX_WEB_SESSIONS_PER_IP_PER_DAY})")
+            await websocket.send_json({
+                "type": "call_rejected",
+                "reason": "daily_limit_exceeded",
+                "message": web_reg.message or WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR,
+                "limit": settings.MAX_WEB_SESSIONS_PER_IP_PER_DAY,
+                "current_count": web_reg.connected_count
+            })
+            await websocket.close(code=4003, reason="Daily call limit exceeded")
+            return
+
+        call_registered = True
 
     # Send initial welcome and status
     await websocket.send_json({

@@ -56,6 +56,13 @@ class Settings:
     # Data directory
     DATA_DIR: Path = ROOT_DIR / "data" / "raw"
     
+    # Phase 4 Scalable Session & State Engine
+    MAX_WEB_SESSIONS_PER_IP_PER_DAY: int = int(os.getenv("MAX_WEB_SESSIONS_PER_IP_PER_DAY", "5"))
+    MAX_WEB_DURATION_SECONDS: int = int(os.getenv("MAX_WEB_DURATION_SECONDS", "300"))
+    SESSION_TTL_SECONDS: int = int(os.getenv("SESSION_TTL_SECONDS", "900"))  # 15 minutes
+    SESSION_LRU_MAX_SIZE: int = int(os.getenv("SESSION_LRU_MAX_SIZE", "10000"))
+    SESSION_STORE_BACKEND: str = os.getenv("SESSION_STORE_BACKEND", "memory").lower()
+    
     # Phase 4.5 User Call Restriction & Rate Limiting
     MAX_CONNECTED_CALLS_PER_DAY: int = int(os.getenv("MAX_CONNECTED_CALLS_PER_DAY", "3"))
     MAX_CALL_DURATION_SECONDS: int = int(os.getenv("MAX_CALL_DURATION_SECONDS", "180"))

@@ -7,6 +7,7 @@ Enforces business rules:
 - Fail-closed concurrency safety.
 """
 import asyncio
+import hashlib
 import logging
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, Callable, Awaitable
@@ -30,6 +31,11 @@ logger = logging.getLogger("citylinc.call_restriction")
 # Approved Marathi business message for users who reached the 3-call daily limit
 DAILY_LIMIT_EXCEEDED_MESSAGE_MR = (
     "आजची तुमची कॉल मर्यादा पूर्ण झाली आहे. तुम्ही आज तीन कॉल केले आहेत. कृपया उद्या पुन्हा संपर्क साधा."
+)
+
+# Approved Marathi business message for web users reaching 5 daily sessions
+WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR = (
+    "आजची तुमची दैनिक वेब सत्र मर्यादा पूर्ण झाली आहे. तुम्ही आज ५ सत्रे वापरली आहेत. कृपया उद्या पुन्हा संपर्क साधा."
 )
 
 
@@ -71,6 +77,8 @@ class CallRestrictionService:
         self.max_duration_sec = settings.MAX_CALL_DURATION_SECONDS
         self._active_timeouts: Dict[str, asyncio.Task] = {}
         self._timeout_callbacks: Dict[str, Callable[[str], Awaitable[None]]] = {}
+        self._watchdog_task: Optional[asyncio.Task] = None
+        self._watchdog_running: bool = False
 
     def normalize_mobile(self, raw_phone: str):
         """Validates and normalizes phone number to E.164."""
@@ -357,6 +365,186 @@ class CallRestrictionService:
             duration_seconds=duration,
             termination_reason=termination_reason
         )
+
+    def _hash_client_ip(self, client_ip: str) -> str:
+        """Generates consistent anonymous hash for client IP."""
+        clean_ip = (client_ip or "127.0.0.1").strip()
+        digest = hashlib.sha256(f"web_ip:{clean_ip}".encode()).hexdigest()[:24]
+        return f"ip_{digest}"
+
+    def check_web_daily_limit(
+        self,
+        client_ip: str,
+        ist_date: Optional[str] = None
+    ) -> CallCheckResult:
+        """
+        Pre-connection check for anonymous web users (5 sessions/day/IP).
+        Does NOT increment counter (increments occur ONLY on actual connection).
+        """
+        clean_ip = (client_ip or "127.0.0.1").strip()
+        ip_hash = self._hash_client_ip(clean_ip)
+        effective_date = ist_date or get_ist_business_date()
+        max_web_sessions = settings.MAX_WEB_SESSIONS_PER_IP_PER_DAY
+
+        try:
+            current_count = self.storage.get_connected_count(ip_hash, effective_date)
+            remaining = max(0, max_web_sessions - current_count)
+
+            logger.info(
+                f"[RateLimit] Web pre-check for IP {clean_ip} on IST {effective_date}: "
+                f"Connected today = {current_count}/{max_web_sessions} | Remaining = {remaining}"
+            )
+
+            if current_count < max_web_sessions:
+                return CallCheckResult(
+                    allowed=True,
+                    status="allowed",
+                    connected_count=current_count,
+                    remaining_calls=remaining,
+                    normalized_phone=f"ip:{clean_ip}",
+                    masked_phone=f"IP:{clean_ip}"
+                )
+            else:
+                logger.warning(
+                    f"[RateLimit] Web connection REJECTED for IP {clean_ip}: "
+                    f"Daily limit reached ({current_count}/{max_web_sessions}) on IST {effective_date}."
+                )
+                return CallCheckResult(
+                    allowed=False,
+                    status="rejected_daily_limit",
+                    connected_count=current_count,
+                    remaining_calls=0,
+                    normalized_phone=f"ip:{clean_ip}",
+                    masked_phone=f"IP:{clean_ip}",
+                    message=WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR
+                )
+        except Exception as e:
+            logger.error(f"[RateLimit] Database error during web pre-check for IP {clean_ip}: {e}", exc_info=True)
+            return CallCheckResult(
+                allowed=False,
+                status="service_unavailable",
+                connected_count=max_web_sessions,
+                remaining_calls=0,
+                normalized_phone=f"ip:{clean_ip}",
+                masked_phone=f"IP:{clean_ip}",
+                message="Service temporarily unavailable."
+            )
+
+    async def register_connected_web_session(
+        self,
+        session_id: str,
+        client_ip: str,
+        ist_date: Optional[str] = None,
+        on_timeout_callback: Optional[Callable[[str], Awaitable[None]]] = None
+    ) -> CallConnectResult:
+        """
+        Atomically registers a connected anonymous web session.
+        Enforces daily limit of 5 sessions per IP and 300-second duration timeout.
+        """
+        clean_ip = (client_ip or "127.0.0.1").strip()
+        ip_hash = self._hash_client_ip(clean_ip)
+        effective_date = ist_date or get_ist_business_date()
+        max_web_sessions = settings.MAX_WEB_SESSIONS_PER_IP_PER_DAY
+        web_duration_sec = settings.MAX_WEB_DURATION_SECONDS
+
+        try:
+            allowed, count, status_code = self.storage.atomic_check_and_register_connected(
+                provider_call_id=session_id,
+                caller_hash=ip_hash,
+                caller_masked=f"IP:{clean_ip}",
+                ist_date=effective_date,
+                max_limit=max_web_sessions,
+                duration_limit_sec=web_duration_sec
+            )
+        except Exception as e:
+            logger.error(f"[RateLimit] Database error during atomic web connect for {clean_ip}: {e}", exc_info=True)
+            return CallConnectResult(
+                allowed=False,
+                status="service_unavailable",
+                connected_count=max_web_sessions,
+                remaining_calls=0,
+                max_duration_seconds=web_duration_sec,
+                message="Service temporarily unavailable."
+            )
+
+        remaining = max(0, max_web_sessions - count)
+
+        if allowed:
+            logger.info(
+                f"[RateLimit] Web session CONNECTED: id={session_id} | IP={clean_ip} | "
+                f"Today: {count}/{max_web_sessions} | Remaining: {remaining} | Status: {status_code}"
+            )
+            if on_timeout_callback:
+                self._timeout_callbacks[session_id] = on_timeout_callback
+            self.schedule_call_timeout(session_id, web_duration_sec)
+
+            return CallConnectResult(
+                allowed=True,
+                status=status_code,
+                connected_count=count,
+                remaining_calls=remaining,
+                max_duration_seconds=web_duration_sec
+            )
+        else:
+            logger.warning(
+                f"[RateLimit] Web session REJECTED at connection: id={session_id} | IP={clean_ip} | "
+                f"Count={count} | Status={status_code}"
+            )
+            return CallConnectResult(
+                allowed=False,
+                status=status_code,
+                connected_count=count,
+                remaining_calls=0,
+                message=WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR if status_code == "daily_limit_exceeded" else "Service unavailable."
+            )
+
+    async def check_and_enforce_watchdog_deadlines(self) -> int:
+        """
+        Inspects the database for active calls exceeding their deadline_at.
+        Terminates them across workers even if the local asyncio task is missing.
+        Returns count of terminated calls.
+        """
+        expired_calls = self.storage.get_expired_connected_calls()
+        terminated_count = 0
+        for call in expired_calls:
+            call_id = call["provider_call_id"]
+            logger.warning(
+                f"[Watchdog] Call {call_id} passed database deadline ({call.get('deadline_at')}). "
+                f"Terminating via database watchdog."
+            )
+            await self.terminate_call_at_limit(call_id)
+            terminated_count += 1
+        return terminated_count
+
+    async def _watchdog_loop(self, poll_interval_seconds: float):
+        while self._watchdog_running:
+            try:
+                await asyncio.sleep(poll_interval_seconds)
+                await self.check_and_enforce_watchdog_deadlines()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"[Watchdog] Error during watchdog iteration: {e}")
+
+    def start_watchdog_loop(self, poll_interval_seconds: float = 5.0):
+        """Starts the multi-worker database watchdog in the active asyncio loop."""
+        if self._watchdog_running:
+            return
+        self._watchdog_running = True
+        try:
+            loop = asyncio.get_running_loop()
+            self._watchdog_task = loop.create_task(self._watchdog_loop(poll_interval_seconds))
+            logger.info(f"[Watchdog] Database watchdog started (Interval: {poll_interval_seconds}s)")
+        except RuntimeError:
+            logger.debug("[Watchdog] No running event loop to start watchdog.")
+
+    def stop_watchdog_loop(self):
+        """Stops the background database watchdog."""
+        self._watchdog_running = False
+        if self._watchdog_task and not self._watchdog_task.done():
+            self._watchdog_task.cancel()
+            self._watchdog_task = None
+            logger.info("[Watchdog] Database watchdog stopped.")
 
     def recover_active_call_timeouts(self) -> int:
         """

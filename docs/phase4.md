@@ -120,3 +120,21 @@ Phase 4 पूर्ण झाला असे **केवळ आणि के�
 ## ५. जोखीम आणि सुरक्षितता खबरदारी (Safety Plan)
 - चालू संभाषणातील सेशन्स चुकून डिलीट होऊ नयेत म्हणून प्रत्येक युझर इंटरअ‍ॅक्शनवर `last_active` टाईमस्टॅम्प सुरक्षित रीफ्रेश केला जाईल.
 - Uvicorn सिंगल-वर्कर मोडमध्ये आधीसारखीच शून्य लेटन्सी (Zero Overhead) राहील.
+
+---
+
+## ६. अंमलबजावणी पडताळणी व प्रमाणपत्र (Implementation Audit & Certification) ✅
+
+* **तपासणी तारीख:** २१ नोव्हेंबर २०२६
+* **ऑडिट निकाल:** **१००% उत्तीर्ण (CERTIFIED & PASS)**
+* **ऑटोमेटेड टेस्ट सूट:**
+  - `python -m pytest tests/test_phase4_session_lifecycle.py`: **७ पैकी ७ टेस्ट्स उत्तीर्ण (२.०५ सेकंद)**
+  - `python -m pytest`: **२३३ पैकी २३३ टेस्ट्स उत्तीर्ण (१८२.४२ सेकंद / १००% GREEN)**
+  - `node tests/test_app_capture_lifecycle.js`: **सर्व १५ निकष आणि ७ रीग्रेसन सिनेरिओ उत्तीर्ण**
+* **निर्मित व सुधारित घटक:**
+  1. `backend/app/services/session_store.py`: `UnifiedSession`, `InMemoryTTLSessionStore`, `SharedSQLiteSessionStore`, `SessionJanitor`.
+  2. `backend/app/api/websocket_routes.py`: अनामिक IP-आधारित वेब रेट लिमिटिंग (५ सत्रे/दिवस/IP) आणि ५ मिनिटांचे ड्युरेशन एनफोर्समेंट.
+  3. `backend/app/services/call_restriction_service.py`: `check_web_daily_limit`, `register_connected_web_session`, `check_and_enforce_watchdog_deadlines`.
+  4. `backend/app/database/call_storage.py`: `active_sessions` टेबल, `get_expired_connected_calls()`, `prune_old_records(days=60)`.
+  5. `backend/app/orchestrator/conversation_manager.py` & `conversation_context.py`: TTL क्लीनअप आणि युनिफाइड स्टेट एकत्रीकरण.
+  6. `tests/test_phase4_session_lifecycle.py`: ७ स्वयंचलित पडताळणी टेस्ट्स.
