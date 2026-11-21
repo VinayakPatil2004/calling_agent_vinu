@@ -204,6 +204,10 @@ class LLMClient:
             logger.error(f"Unexpected error during LLM generation: {e}")
 
         # 3. Tier 3: Smart Local Semantic Fallback (Zero Dead-Air Guarantee)
+        return self._local_semantic_fallback(user_message, language_code)
+
+    def _local_semantic_fallback(self, user_message: str, language_code: str = "mr-IN") -> str:
+        """Tier 3: Smart Local Semantic Fallback (Zero Dead-Air Guarantee)."""
         if language_code == "mr-IN":
             return clean_text_for_voice(
                 f"मी सिटीलिंक नाशिक बस सहाय्यक आहे. मला आपल्या '{user_message}' या प्रश्नाबद्दल बस मार्ग, वेळ किंवा पासची माहिती हवी आहे. कृपया आपला निघण्याचे आणि पोहोचण्याचे ठिकाण सांगा."

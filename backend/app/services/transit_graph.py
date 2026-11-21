@@ -606,13 +606,29 @@ class TransitNetworkGraph:
         infeasible_paths: List[Dict[str, Any]] = []
         seen_pairs: Set[Tuple[str, str, int]] = set()
 
+        # High-performance destination reachability map: route_id -> list of (d_sid, d_idx)
+        dest_routes_map: Dict[int, List[Tuple[int, int]]] = {}
+        for d_sid in dest_sids:
+            for r_id, d_idx in self.station_to_routes.get(d_sid, []):
+                if r_id not in dest_routes_map:
+                    dest_routes_map[r_id] = []
+                dest_routes_map[r_id].append((d_sid, d_idx))
+
+        max_candidates = max(20, limit * 4)
+
         for o_sid in origin_sids:
+            if len(feasible_paths) >= max_candidates:
+                break
             for r1_id, o_idx in self.station_to_routes.get(o_sid, []):
+                if len(feasible_paths) >= max_candidates:
+                    break
                 r1 = self.routes.get(r1_id)
                 if not r1 or r1.active_trips_count == 0:
                     continue
 
                 for t1_idx in range(o_idx + 1, len(r1.stops)):
+                    if len(feasible_paths) >= max_candidates:
+                        break
                     t1_sid = r1.stops[t1_idx].station_id
                     c1 = self.get_cluster_id(t1_sid)
                     if c1 in o_clusters or c1 in d_clusters:
@@ -622,99 +638,99 @@ class TransitNetworkGraph:
                     for walk in walks:
                         t2_sid = walk.to_station_id
                         for r2_id, t2_idx in self.station_to_routes.get(t2_sid, []):
-                            if r2_id == r1_id:
+                            if r2_id == r1_id or r2_id not in dest_routes_map:
                                 continue
                             r2 = self.routes.get(r2_id)
                             if not r2 or r2.rno == r1.rno or r2.active_trips_count == 0:
                                 continue
 
-                            for d_idx in range(t2_idx + 1, len(r2.stops)):
-                                d_sid = r2.stops[d_idx].station_id
-                                if d_sid in dest_sids:
-                                    pair_key = (r1.rno, r2.rno, c1)
-                                    if pair_key in seen_pairs:
-                                        continue
-                                    seen_pairs.add(pair_key)
+                            for d_sid, d_idx in dest_routes_map[r2_id]:
+                                if d_idx <= t2_idx:
+                                    continue
+                                pair_key = (r1.rno, r2.rno, c1)
+                                if pair_key in seen_pairs:
+                                    continue
+                                seen_pairs.add(pair_key)
 
-                                    # Timetable continuity check
-                                    t1_info = self.find_best_trip(r1_id, o_idx, t1_idx, departure_mins)
-                                    if not t1_info:
-                                        continue
+                                # Timetable continuity check
+                                t1_info = self.find_best_trip(r1_id, o_idx, t1_idx, departure_mins)
+                                if not t1_info:
+                                    continue
 
-                                    min_dep2 = t1_info["arrival_mins"] + walk.walk_time_mins
-                                    t2_info = self.find_best_trip(r2_id, t2_idx, d_idx, min_dep2)
-                                    if not t2_info:
-                                        continue
+                                min_dep2 = t1_info["arrival_mins"] + walk.walk_time_mins
+                                t2_info = self.find_best_trip(r2_id, t2_idx, d_idx, min_dep2)
+                                if not t2_info:
+                                    continue
 
-                                    wait_mins = t2_info["departure_mins"] - min_dep2
-                                    is_feasible = (
-                                        (not t1_info["is_next_day"])
-                                        and (not t2_info["is_next_day"])
-                                        and (0 <= wait_mins <= 180)
-                                    )
+                                wait_mins = t2_info["departure_mins"] - min_dep2
+                                is_feasible = (
+                                    (not t1_info["is_next_day"])
+                                    and (not t2_info["is_next_day"])
+                                    and (0 <= wait_mins <= 180)
+                                )
 
-                                    leg1_dist = round(max(0.1, r1.stops[t1_idx].total_distance_km - r1.stops[o_idx].total_distance_km), 2)
-                                    leg2_dist = round(max(0.1, r2.stops[d_idx].total_distance_km - r2.stops[t2_idx].total_distance_km), 2)
+                                leg1_dist = round(max(0.1, r1.stops[t1_idx].total_distance_km - r1.stops[o_idx].total_distance_km), 2)
+                                leg2_dist = round(max(0.1, r2.stops[d_idx].total_distance_km - r2.stops[t2_idx].total_distance_km), 2)
 
-                                    total_duration = (
-                                        t1_info["duration_mins"] + walk.walk_time_mins +
-                                        max(0, wait_mins) + t2_info["duration_mins"]
-                                    )
+                                total_duration = (
+                                    t1_info["duration_mins"] + walk.walk_time_mins +
+                                    max(0, wait_mins) + t2_info["duration_mins"]
+                                )
 
-                                    t1_node = self.nodes.get(t1_sid)
-                                    t2_node = self.nodes.get(t2_sid)
-                                    hub_name = t1_node.display_name if t1_node else r1.stops[t1_idx].station_name
-                                    is_major_hub = any(k in hub_name.lower() for k in ["cbs", "shalimar", "nimani", "dwarka", "panchavati", "satpur", "nashik road", "शालिमार", "सीबीएस", "निमाणी", "द्वारका", "पंचवटी", "सातपूर"])
+                                t1_node = self.nodes.get(t1_sid)
+                                t2_node = self.nodes.get(t2_sid)
+                                hub_name = t1_node.display_name if t1_node else r1.stops[t1_idx].station_name
+                                is_major_hub = any(k in hub_name.lower() for k in ["cbs", "shalimar", "nimani", "dwarka", "panchavati", "satpur", "nashik road", "शालिमार", "सीबीएस", "निमाणी", "द्वारका", "पंचवटी", "सातपूर"])
 
-                                    path_obj = {
-                                        "transfers_count": 1,
-                                        "is_feasible": is_feasible,
-                                        "is_major_hub": is_major_hub,
-                                        "interchange_hub": hub_name,
-                                        "transfer_from_sid": t1_sid,
-                                        "transfer_from_name": r1.stops[t1_idx].station_name,
-                                        "transfer_to_sid": t2_sid,
-                                        "transfer_to_name": t2_node.name if t2_node else r1.stops[t1_idx].station_name,
-                                        "walk_distance_m": walk.walk_distance_m,
-                                        "walk_time_mins": walk.walk_time_mins,
-                                        "wait_time_mins": max(0, wait_mins),
-                                        "total_duration_mins": total_duration,
-                                        "total_distance_km": round(leg1_dist + leg2_dist, 2),
-                                        "total_stops_count": (t1_idx - o_idx) + (d_idx - t2_idx),
-                                        "leg1": {
-                                            "route_id": r1_id,
-                                            "rno": r1.rno,
-                                            "route_name": r1.route_name,
-                                            "direction": r1.direction,
-                                            "boarding_stop": r1.stops[o_idx],
-                                            "alighting_stop": r1.stops[t1_idx],
-                                            "intermediate_stops": r1.stops[o_idx: t1_idx + 1],
-                                            "stops_count": t1_idx - o_idx,
-                                            "distance_km": leg1_dist,
-                                            "trip_info": t1_info,
-                                            "trips_count": r1.active_trips_count,
-                                            "departures": [t.eta_str for t in r1.trips if t.eta_str][:3]
-                                        },
-                                        "leg2": {
-                                            "route_id": r2_id,
-                                            "rno": r2.rno,
-                                            "route_name": r2.route_name,
-                                            "direction": r2.direction,
-                                            "boarding_stop": r2.stops[t2_idx],
-                                            "alighting_stop": r2.stops[d_idx],
-                                            "intermediate_stops": r2.stops[t2_idx: d_idx + 1],
-                                            "stops_count": d_idx - t2_idx,
-                                            "distance_km": leg2_dist,
-                                            "trip_info": t2_info,
-                                            "trips_count": r2.active_trips_count,
-                                            "departures": [t.eta_str for t in r2.trips if t.eta_str][:3]
-                                        }
+                                path_obj = {
+                                    "transfers_count": 1,
+                                    "is_feasible": is_feasible,
+                                    "is_major_hub": is_major_hub,
+                                    "interchange_hub": hub_name,
+                                    "transfer_from_sid": t1_sid,
+                                    "transfer_from_name": r1.stops[t1_idx].station_name,
+                                    "transfer_to_sid": t2_sid,
+                                    "transfer_to_name": t2_node.name if t2_node else r1.stops[t1_idx].station_name,
+                                    "walk_distance_m": walk.walk_distance_m,
+                                    "walk_time_mins": walk.walk_time_mins,
+                                    "wait_time_mins": max(0, wait_mins),
+                                    "total_duration_mins": total_duration,
+                                    "total_distance_km": round(leg1_dist + leg2_dist, 2),
+                                    "total_stops_count": (t1_idx - o_idx) + (d_idx - t2_idx),
+                                    "leg1": {
+                                        "route_id": r1_id,
+                                        "rno": r1.rno,
+                                        "route_name": r1.route_name,
+                                        "direction": r1.direction,
+                                        "boarding_stop": r1.stops[o_idx],
+                                        "alighting_stop": r1.stops[t1_idx],
+                                        "intermediate_stops": r1.stops[o_idx: t1_idx + 1],
+                                        "stops_count": t1_idx - o_idx,
+                                        "distance_km": leg1_dist,
+                                        "trip_info": t1_info,
+                                        "trips_count": r1.active_trips_count,
+                                        "departures": [t.eta_str for t in r1.trips if t.eta_str][:3]
+                                    },
+                                    "leg2": {
+                                        "route_id": r2_id,
+                                        "rno": r2.rno,
+                                        "route_name": r2.route_name,
+                                        "direction": r2.direction,
+                                        "boarding_stop": r2.stops[t2_idx],
+                                        "alighting_stop": r2.stops[d_idx],
+                                        "intermediate_stops": r2.stops[t2_idx: d_idx + 1],
+                                        "stops_count": d_idx - t2_idx,
+                                        "distance_km": leg2_dist,
+                                        "trip_info": t2_info,
+                                        "trips_count": r2.active_trips_count,
+                                        "departures": [t.eta_str for t in r2.trips if t.eta_str][:3]
                                     }
+                                }
 
-                                    if is_feasible:
-                                        feasible_paths.append(path_obj)
-                                    else:
-                                        infeasible_paths.append(path_obj)
+                                if is_feasible:
+                                    feasible_paths.append(path_obj)
+                                else:
+                                    infeasible_paths.append(path_obj)
 
         feasible_paths.sort(key=lambda x: (not x["is_major_hub"], x["total_duration_mins"], x["wait_time_mins"], x["total_stops_count"]))
         infeasible_paths.sort(key=lambda x: (not x["is_major_hub"], x["total_stops_count"], x["total_distance_km"]))
