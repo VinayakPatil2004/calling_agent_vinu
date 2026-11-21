@@ -541,10 +541,19 @@ async def voicelink_websocket_stream(websocket: WebSocket):
 
                         if caller_text:
                             logger.info(f"[VoiceLinkWS] Caller said ({detected_lang}): '{caller_text}'")
-                            # Process with deterministic context engine
+                            # Process with deterministic context engine or Tier 2 LLM
                             ctx_turn = context_engine.process_turn(session_context_id or call_id, caller_text, language=detected_lang)
-                            reply = ctx_turn.get("response_text", "")
-                            speech_text = ctx_turn.get("speech_text") or format_text_for_speech(reply, lang=detected_lang)
+                            if ctx_turn.get("handled_deterministically", True):
+                                reply = ctx_turn.get("response_text", "")
+                                speech_text = ctx_turn.get("speech_text") or format_text_for_speech(reply, lang=detected_lang)
+                            else:
+                                # Phase 6 Action 6.6: Telephony Hybrid AI Route to LLM with Tool Calling
+                                from backend.app.integrations.llm.client import llm_client
+                                reply = await llm_client.generate_response(
+                                    [{"role": "user", "content": caller_text}],
+                                    language_code=detected_lang
+                                )
+                                speech_text = format_text_for_speech(reply, lang=detected_lang)
 
                             # Phase 5 Action 5.6: Sentence-level pipelined streaming TTS
                             from backend.app.services.acoustic_tuner import split_sentences_for_streaming

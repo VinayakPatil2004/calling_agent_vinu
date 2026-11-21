@@ -133,11 +133,12 @@ class ContextEngine:
         intent: str,
         map_action: Optional[Dict[str, Any]] = None,
         is_terminated: bool = False,
-        lang: str = "mr-IN"
+        lang: str = "mr-IN",
+        handled_deterministically: bool = True
     ) -> Dict[str, Any]:
         """Wraps deterministic turn response with natural spoken phonetic text for TTS."""
         return {
-            "handled_deterministically": True,
+            "handled_deterministically": handled_deterministically,
             "response_text": msg,
             "speech_text": format_text_for_speech(msg, lang),
             "intent": intent,
@@ -1094,7 +1095,7 @@ class ContextEngine:
             "hi-IN": "मुझे समझ नहीं आया। कृपया बताएं कि आपको कहाँ से कहाँ जाना है (जैसे 'निमाणी से सीबीएस' या 'नाशिक रोड जाना है')।",
             "en-IN": "I didn't quite catch that. Please let me know your origin and destination (e.g., 'From Nimani to CBS' or 'I want to go to Nashik Road')."
         }.get(lang, "Please specify your origin and destination.")
-        return self._response(fallback_msg, "general", lang=lang)
+        return self._response(fallback_msg, "general", lang=lang, handled_deterministically=False)
 
     def _clean_token(self, t: str) -> str:
         val = t.strip()
