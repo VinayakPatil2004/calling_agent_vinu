@@ -47,6 +47,51 @@ logger = logging.getLogger("citylinc.voicelink")
 router = APIRouter(prefix="/api/telephony/exotel", tags=["VoiceLink Telephony"])
 
 
+def wav_to_pcma_chunks(wav_bytes: bytes, chunk_size: int = 320) -> List[bytes]:
+    """Converts WAV bytes to 8kHz G.711 A-law PCMA chunks (320 bytes = 40ms)."""
+    pcm, srate = wav_to_pcm(wav_bytes)
+    pcm8k = resample_16k_to_8k(pcm) if srate == 16000 else pcm
+    pcma = linear_to_alaw(pcm8k)
+    return chunk_pcma(pcma, chunk_size)
+
+
+async def stream_pcma_chunks_with_jitter_buffer(
+    websocket: WebSocket,
+    stream_sid: str,
+    chunks: List[bytes],
+    burst_count: int = 5,
+    pacing_interval: float = 0.040
+) -> None:
+    """
+    Phase 5 Action 5.3: Streams PCMA audio chunks to telephony carrier with initial
+    jitter buffer priming burst and cumulative clock-drift compensation.
+    - Sends first `burst_count` chunks (5 x 320B = 200ms) instantly to prime carrier RTP buffer.
+    - Paces subsequent chunks against monotonic clock to eliminate robotic choppiness.
+    """
+    if not chunks or not stream_sid:
+        return
+
+    import time
+    start_time = time.monotonic()
+
+    for idx, chunk in enumerate(chunks):
+        await websocket.send_json({
+            "event": "media",
+            "stream_sid": stream_sid,
+            "media": {"payload": base64.b64encode(chunk).decode("ascii")}
+        })
+
+        if idx < burst_count:
+            # Prime jitter buffer immediately
+            continue
+
+        target_time = start_time + ((idx - burst_count + 1) * pacing_interval)
+        now = time.monotonic()
+        sleep_delta = target_time - now
+        if sleep_delta > 0.001:
+            await asyncio.sleep(sleep_delta)
+
+
 def _verify_voicelink_auth(request: Request, auth_header: Optional[str] = None) -> bool:
     """
     Verifies VoiceLink request authentication against VOICELINK_AUTH_TOKEN.
@@ -443,29 +488,15 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     )
                     b64_g = tts_greet.get("audio_base64", "")
                     if b64_g:
-                        wav_g = base64.b64decode(b64_g)
-                        pcm_g, srate = wav_to_pcm(wav_g)
-                        pcm8k_g = resample_16k_to_8k(pcm_g) if srate == 16000 else pcm_g
-                        pcma_g = linear_to_alaw(pcm8k_g)
-                        for chunk in chunk_pcma(pcma_g, 320):
-                            await websocket.send_json({
-                                "event": "media",
-                                "stream_sid": stream_sid,
-                                "media": {"payload": base64.b64encode(chunk).decode("ascii")}
-                            })
-                            await asyncio.sleep(0.04)
+                        chunks = wav_to_pcma_chunks(base64.b64decode(b64_g))
+                        await stream_pcma_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
                     else:
                         raise ValueError("Empty greeting audio from synthesizer")
                 except Exception as e:
                     logger.warning(f"[VoiceLinkWS] Greeting playback fallback: {e}")
                     from backend.app.services.audio_cache import audio_cache, SYSTEM_GREETING_MR
-                    for chunk in audio_cache.get_pcma_chunks(SYSTEM_GREETING_MR):
-                        await websocket.send_json({
-                            "event": "media",
-                            "stream_sid": stream_sid,
-                            "media": {"payload": base64.b64encode(chunk).decode("ascii")}
-                        })
-                        await asyncio.sleep(0.04)
+                    chunks = audio_cache.get_pcma_chunks(SYSTEM_GREETING_MR)
+                    await stream_pcma_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
 
             # ------------------------------------------------------------------
             # EVENT: MEDIA (Caller G.711 A-law PCMA Audio Chunks)
@@ -511,47 +542,31 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                             reply = ctx_turn.get("response_text", "")
                             speech_text = ctx_turn.get("speech_text") or format_text_for_speech(reply, lang=detected_lang)
 
-                            # Synthesize response via Sarvam TTS as WAV
-                            tts_res = await tts_client.synthesize(
-                                text=speech_text,
-                                language_code=detected_lang,
-                                output_audio_codec="wav"
-                            )
-                            b64_out = tts_res.get("audio_base64", "")
-                            if b64_out and stream_sid:
-                                out_wav = base64.b64decode(b64_out)
-                                out_pcm, srate = wav_to_pcm(out_wav)
-                                out_pcm8k = resample_16k_to_8k(out_pcm) if srate == 16000 else out_pcm
-                                out_pcma = linear_to_alaw(out_pcm8k)
+                            # Phase 5 Action 5.6: Sentence-level pipelined streaming TTS
+                            from backend.app.services.acoustic_tuner import split_sentences_for_streaming
+                            sentences = split_sentences_for_streaming(speech_text)
 
-                                for chunk in chunk_pcma(out_pcma, 320):
-                                    await websocket.send_json({
-                                        "event": "media",
-                                        "stream_sid": stream_sid,
-                                        "media": {"payload": base64.b64encode(chunk).decode("ascii")}
-                                    })
-                                    await asyncio.sleep(0.04)
-                            elif stream_sid:
-                                from backend.app.services.audio_cache import audio_cache
-                                matched_k = audio_cache.match_text_to_key(speech_text)
-                                for chunk in audio_cache.get_pcma_chunks(matched_k):
-                                    await websocket.send_json({
-                                        "event": "media",
-                                        "stream_sid": stream_sid,
-                                        "media": {"payload": base64.b64encode(chunk).decode("ascii")}
-                                    })
-                                    await asyncio.sleep(0.04)
+                            for sent in sentences:
+                                tts_res = await tts_client.synthesize(
+                                    text=sent,
+                                    language_code=detected_lang,
+                                    output_audio_codec="wav"
+                                )
+                                b64_out = tts_res.get("audio_base64", "")
+                                if b64_out and stream_sid:
+                                    chunks = wav_to_pcma_chunks(base64.b64decode(b64_out))
+                                    await stream_pcma_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
+                                elif stream_sid:
+                                    from backend.app.services.audio_cache import audio_cache
+                                    matched_k = audio_cache.match_text_to_key(sent)
+                                    chunks = audio_cache.get_pcma_chunks(matched_k)
+                                    await stream_pcma_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
                     except Exception as e:
                         logger.error(f"[VoiceLinkWS] Error processing caller speech: {e}", exc_info=True)
                         if stream_sid:
                             from backend.app.services.audio_cache import audio_cache, SYSTEM_SERVICE_UNAVAILABLE_MR
-                            for chunk in audio_cache.get_pcma_chunks(SYSTEM_SERVICE_UNAVAILABLE_MR):
-                                await websocket.send_json({
-                                    "event": "media",
-                                    "stream_sid": stream_sid,
-                                    "media": {"payload": base64.b64encode(chunk).decode("ascii")}
-                                })
-                                await asyncio.sleep(0.04)
+                            chunks = audio_cache.get_pcma_chunks(SYSTEM_SERVICE_UNAVAILABLE_MR)
+                            await stream_pcma_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
 
             # ------------------------------------------------------------------
             # EVENT: CLEAR / DTMF / BARGE-IN

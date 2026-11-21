@@ -761,7 +761,19 @@ function setupAudioContext(stream) {
   state.analyser.fftSize = 512;
   state.analyser.smoothingTimeConstant = 0.2;
 
-  source.connect(state.analyser);
+  // Phase 5 Action 5.2: Speech Bandpass / High-pass Acoustic Filtering (150Hz - 3400Hz)
+  // Rejects 50-100Hz bus rumble, road rumble, and mic breath pops before VAD analysis
+  if (state.audioContext.createBiquadFilter) {
+    const speechFilter = state.audioContext.createBiquadFilter();
+    speechFilter.type = 'highpass';
+    speechFilter.frequency.value = 150;
+    speechFilter.Q.value = 0.707;
+    state.speechFilter = speechFilter;
+    source.connect(speechFilter);
+    speechFilter.connect(state.analyser);
+  } else {
+    source.connect(state.analyser);
+  }
 
   state.timeDomainData = new Uint8Array(state.analyser.fftSize);
   state.frequencyData = new Uint8Array(state.analyser.frequencyBinCount);
@@ -1444,8 +1456,9 @@ function renderVisualizer() {
   if (state.isPlayingAudio) {
     state.speechOnsetConsecutiveFrames = 0;
     const timeSincePlayback = now - state.playbackStartTime;
-    // Barge-in threshold: safely above AEC residual echo (<0.028), catches normal speech (0.06-0.18) & soft speech (0.040-0.055)
-    const effectiveBargeThreshold = Math.max(state.bargeInThreshold, state.ambientNoise * 2.2);
+    // Phase 5 Action 5.4: AEC-safe barge-in threshold & hysteresis
+    // Elevates threshold above speaker bleed (min 0.052, 2.4x ambient) to prevent self-interruption flaps
+    const effectiveBargeThreshold = Math.max(state.bargeInThreshold, Math.max(0.052, state.ambientNoise * 2.4));
 
     if (rms > effectiveBargeThreshold) {
       // Record speech onset timestamp at first frame
@@ -1552,8 +1565,12 @@ function renderVisualizer() {
     const silenceDuration = now - state.lastVoiceTime;
     const utteranceDuration = now - state.speechStartTime;
 
+    // Phase 5 Action 5.1: Adaptive Silence Detection
+    // For fluent speech (> 1200ms), shorten pause window to 600ms to eliminate 400ms dead lag
+    const effectiveSilenceThreshold = (utteranceDuration > 1200) ? 600 : state.silenceThresholdMs;
+
     // Finalize utterance when pause threshold is met OR maximum length exceeded
-    if ((silenceDuration > state.silenceThresholdMs && utteranceDuration > state.minUtteranceMs) || 
+    if ((silenceDuration > effectiveSilenceThreshold && utteranceDuration > state.minUtteranceMs) || 
         utteranceDuration > state.maxUtteranceMs) {
       state.isSpeechActive = false;
       state.isPreWarming = false;
