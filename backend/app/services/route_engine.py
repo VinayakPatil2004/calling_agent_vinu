@@ -555,6 +555,48 @@ class TransitRouteEngine:
                     is_ambiguous=False
                 )
 
+            # Special verified mapping for Rajiv Gandhi Bhavan (NMC Headquarters)
+            if matched_alias_canonical == "rajiv gandhi bhavan" or clean_q in ("rajiv gandhi bhavan", "राजीव गांधी भवन", "महानगरपालिका मुख्यालय", "मनपा मुख्यालय"):
+                matched_sids = {561, 1016}
+                canonical_name = "rajiv gandhi bhavan"
+                display_name = "Rajiv Gandhi Bhavan (NMC Headquarters)"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["Rajiv Gandhi Bhavan (U)", "Rajiv Gandhi Bhavan (D)"],
+                    is_ambiguous=False
+                )
+
+            # Special verified mapping for Sula Vineyards (Govardhan)
+            if matched_alias_canonical == "sula" or clean_q in ("sula", "sula vineyards", "सुला वाइनयार्ड", "सुला"):
+                matched_sids = {658}
+                canonical_name = "sula"
+                display_name = "Sula Vineyards (Boarding: Govardhan)"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["Govardhan"],
+                    is_ambiguous=False
+                )
+
+            # Special verified mapping for Thakkar Bazaar (New CBS)
+            if matched_alias_canonical == "thakkar bazaar" or clean_q in ("thakkar bazaar", "ठक्कर बाजार", "नवीन सीबीएस", "new cbs"):
+                matched_sids = {202, 887, 950, 951}
+                canonical_name = "thakkar bazaar"
+                display_name = "Thakkar Bazaar (New CBS / MSRTC)"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["Mahamarg (D)", "Mahamarg (U)"],
+                    is_ambiguous=False
+                )
+
             canonical_name = matched_alias_canonical
             display_name = matched_alias_canonical.title()
             aliases = LOCATION_ALIASES[matched_alias_canonical]

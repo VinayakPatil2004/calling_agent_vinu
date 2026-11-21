@@ -32,7 +32,17 @@ TEST_CITIZEN_CASES = [
     # 5. Hinglish & Hindi Prepositions
     ("Bhaiya, CBS se Nashik Road ke liye next bus kab hai?", "hi-IN", ["Cbs", "Nashik Road", "202"]),
     ("Nimani to Trimbakeshwar direct bus available hai kya?", "en-IN", ["Nimani", "Trimbak", "245A"]),
-    ("Kiraya kitna lagega CBS se Dwarka ka?", "hi-IN", ["Cbs", "Dwarka"])
+    ("Kiraya kitna lagega CBS se Dwarka ka?", "hi-IN", ["Cbs", "Dwarka"]),
+
+    # 6. Citizen Customer Service & Telephony Helpline
+    ("माझी बॅग बसमध्ये विसरली, तक्रार कुठे करायची?", "mr-IN", ["हेल्पलाइन", "1800 233 0088", "नियंत्रण कक्षात"]),
+    ("सिटीलिंकचा हेल्पलाइन नंबर काय आहे?", "mr-IN", ["1800 233 0088", "0253-2578500"]),
+    ("बसमध्ये फोनपे किंवा गुगल पे चालते का?", "mr-IN", ["UPI", "PhonePe", "चलो"]),
+    ("सामानाचे वेगळे तिकीट लागते का?", "mr-IN", ["१५ किलो", "अर्धे तिकीट"]),
+    ("ज्येष्ठ नागरिकांसाठी तिकीटात सवलत आहे का?", "mr-IN", ["६५ वर्षे", "ज्येष्ठ नागरिक"]),
+    ("दिव्यांगांसाठी काय सवलत आहे?", "mr-IN", ["दिव्यांग", "UDID", "मोफत"]),
+    ("रात्री किती वाजेपर्यंत बसेस चालू असतात?", "mr-IN", ["10:30", "11:00", "5:30"]),
+    ("नवीन सीबीएस आणि जुन्या सीबीएस मध्ये काय फरक आहे?", "mr-IN", ["जुने सीबीएस", "नवीन सीबीएस", "MSRTC"])
 ]
 
 
@@ -50,3 +60,16 @@ def test_authentic_citizen_dialog(query, lang, expected_substrings):
     # Ensure expected keywords appear in the response
     for kw in expected_substrings:
         assert kw.lower() in reply.lower(), f"Expected '{kw}' in reply for query '{query}'. Reply: '{reply}'"
+
+
+def test_telephony_repeat_clarification():
+    sid = "test_telephony_repeat_sess"
+    context_engine.clear_context(sid)
+    t1 = context_engine.process_turn(sid, "अंबडवरून सीबीएसला जाणारी बस कोणती?", language="mr-IN")
+    assert "Ambad" in t1["response_text"]
+    assert "Cbs" in t1["response_text"]
+
+    t2 = context_engine.process_turn(sid, "परत सांगा, मला ऐकू आले नाही", language="mr-IN")
+    assert t2["intent"] == "repeat"
+    assert "पुन्हा सांगतो" in t2["response_text"]
+    assert "Ambad" in t2["response_text"]

@@ -77,6 +77,7 @@ class SessionTransitContext(BaseModel):
     last_intent: str = "general"
     last_relevant_intent: str = "general"
     pending_clarification: Optional[str] = None
+    last_response_text: Optional[str] = None
     is_terminated: bool = False
     turn_count: int = 0
     created_at: float = Field(default_factory=time.time)
@@ -187,6 +188,86 @@ class ContextEngine:
         # 2. Polite thanks
         if self.check_polite_thanks(norm):
             return "thanks"
+
+        # 2A. Repeat / Audio Clarification
+        repeat_patterns = [
+            r'(?:परत|पुन्हा|एकदा\s*पुन्हा|आणखी\s*एकदा)\s*(?:सांगा|बोला|सांग|बोल)',
+            r'(?:ऐकू|आवाज)\s*(?:आला\s*नाही|गेला|कटला|येत\s*नाही|आली\s*नाही)',
+            r'\b(?:repeat|say\s*again|pardon|come\s*again)\b',
+            r'(?:फिर\s*से|दोबारा|एक\s*बार\s*और)\s*(?:बोलो|बताओ|कहिए|बोलिए)',
+            r'\b(?:आवाज\s*कट\s*गया|सुनाई\s*नहीं\s*दिया|आवाज\s*नहीं\s*आई)\b'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in repeat_patterns):
+            return "repeat"
+
+        # 2B. Helpline / Lost & Found / Customer Care / Complaints
+        helpline_patterns = [
+            r'(?:तक्रार|कम्प्लेंट|complaint)',
+            r'(?:सामान|बॅग|पर्स|फोन|पाकीट|वस्तू|वस्तु|मोबाइल)\s*(?:विसरली|विसरलो|विसरले|विसरला|राहिला|राहिली|गहाळ|सापडली|छूट\s*गया|छूट\s*गई|रह\s*गया|रह\s*गई)',
+            r'\b(?:lost\s*(?:bag|item|phone|luggage|property)|lost\s*and\s*found)\b',
+            r'(?:कस्टमर\s*केअर|हेल्पलाइन|helpline|customer\s*care|control\s*room|कंट्रोल\s*रूम)',
+            r'(?:फोन\s*नंबर|संपर्क\s*क्रमांक|contact\s*number)',
+            r'\b1800\s*233\s*0088\b'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in helpline_patterns):
+            return "helpline_complaint"
+
+        # 2C. Digital Payment Modes & UPI (PhonePe, GPay, Chalo Card)
+        payment_patterns = [
+            r'\b(?:phonepe|gpay|google\s*pay|paytm|upi|qr|qr\s*code)\b',
+            r'(?:फोनपे|गुगल\s*पे|पेटीएम|कॅशलेस|डिजिटल\s*पेमेंट|ऑनलाइन\s*पेमेंट|क्युआर\s*कोड)',
+            r'(?:चलो\s*कार्ड|स्मार्ट\s*कार्ड|chalo\s*card|smart\s*card)',
+            r'(?:पेमेंट\s*कसे|पैसे\s*कसे\s*द्यायचे|ऑनलाइन\s*पैसे|कॅश\s*द्यावी\s*लागते)'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in payment_patterns):
+            return "payment_modes"
+
+        # 2D. Luggage / Baggage Rules
+        luggage_patterns = [
+            r'\b(?:luggage|baggage)\b',
+            r'(?:सामान|सामानाचे|सामानासाठी|लगेज)\s*(?:भाडे|तिकीट|शुल्क|चार्ज|नियम|पैसे|लागेल|किती|वेगळे|नेऊ)?',
+            r'(?:बॅगचे|लगेजचे)\s*(?:भाडे|तिकीट|शुल्क|चार्ज|पैसे|लागेल|किती|वेगळे)',
+            r'(?:लगेज\s*अलाऊड|सामान\s*नेऊ\s*शकतो|मोठी\s*बॅग)'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in luggage_patterns):
+            return "luggage"
+
+        # 2E. Senior Citizen Concession
+        senior_patterns = [
+            r'(?:ज्येष्ठ\s*नागरिक|ज्येष्ठांसाठी|वयस्कर|बुजुर्ग|senior\s*citizen|वृद्ध|६५\s*वर्षे|65\s*years?)'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in senior_patterns):
+            return "senior_citizen"
+
+        # 2F. Divyang / Disabled Concession
+        divyang_patterns = [
+            r'(?:दिव्यांग|दिव्यांगांसाठी|अपंग|अपंगांसाठी|विकलांग|handicapped|disabled|disability|udid|अंध|ब्लाइंड)'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in divyang_patterns):
+            return "divyang"
+
+        # 2G. Operating Hours & Night Bus
+        service_hours_patterns = [
+            r'(?:रात्री\s*(?:किती\s*वाजेपर्यंत|उशिरापर्यंत|१२|12)|मध्यरात्री|पहाटे\s*कधी|पहाटेची\s*बस|सकाळी\s*कधी\s*सुरू|सकाळी\s*कधी\s*सुरु)',
+            r'(?:operating\s*hours|service\s*hours|night\s*bus|late\s*night\s*bus)',
+            r'(?:किती\s*वाजेपर्यंत\s*(?:चालू|सुरू|उपलब्ध|धावतात|चालतात))',
+            r'(?:शेवटची\s*वेळ|last\s*timing)'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in service_hours_patterns):
+            return "service_hours"
+
+        # 2H. Station Difference (Old CBS vs New CBS / Thakkar Bazaar)
+        station_diff_patterns = [
+            r'(?:नवीन\s*सीबीएस|नवा\s*सीबीएस|new\s*cbs)\s*(?:आणि|व|and|vs|versus)?\s*(?:जुने\s*सीबीएस|जुना\s*सीबीएस|जुन्या\s*सीबीएस|जुनं\s*सीबीएस|old\s*cbs)',
+            r'(?:जुने\s*सीबीएस|जुना\s*सीबीएस|जुन्या\s*सीबीएस|जुनं\s*सीबीएस|old\s*cbs)\s*(?:आणि|व|and|vs|versus)?\s*(?:नवीन\s*सीबीएस|नवा\s*सीबीएस|new\s*cbs)',
+            r'(?:ठक्कर\s*बाजार|thakkar\s*bazaar)\s*(?:आणि|व|and|vs|सीबीएस|cbs)',
+            r'(?:सीबीएस|cbs)\s*(?:आणि|व|and|vs)\s*(?:ठक्कर\s*बाजार|thakkar\s*bazaar)',
+            r'(?:नवीन\s*सीबीएस|new\s*cbs|ठक्कर\s*बाजार|thakkar\s*bazaar).*?(?:फरक|difference)',
+            r'(?:सीबीएस).*?(?:फरक|difference)',
+            r'(?:एसटी\s*स्टँड\s*कुठे|st\s*stand|एसटी\s*बस\s*कुठून)'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in station_diff_patterns):
+            return "station_difference"
 
         # 2B. Number Pronunciation Preference (e.g. 'आकडे मराठीत बोल', 'संख्या मराठीत सांगा', 'speak numbers in english')
         num_pronounce_patterns = [
@@ -534,6 +615,22 @@ class ContextEngine:
     ) -> Dict[str, Any]:
         """
         Processes a conversation turn deterministically using structured session context.
+        Updates ctx.last_response_text for telephony repeat / clarification requests.
+        """
+        res = self._process_turn_internal(session_id, user_text, language=language)
+        ctx = self.get_context(session_id)
+        if ctx and res.get("intent") != "repeat" and res.get("response_text"):
+            ctx.last_response_text = res["response_text"]
+        return res
+
+    def _process_turn_internal(
+        self,
+        session_id: str,
+        user_text: str,
+        language: str = "mr-IN"
+    ) -> Dict[str, Any]:
+        """
+        Processes a conversation turn deterministically using structured session context.
         Returns:
         {
             "handled_deterministically": bool,
@@ -606,6 +703,101 @@ class ContextEngine:
 
             ctx.pronounce_numbers_in_words = True
             return self._response(msg, "number_pronunciation_preference", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2D. Repeat / Audio Clarification Intent
+        # -------------------------------------------------------------
+        if intent == "repeat":
+            if ctx.last_response_text:
+                msg = {
+                    "mr-IN": f"मी पुन्हा सांगतो: {ctx.last_response_text}",
+                    "hi-IN": f"मैं फिर से दोहराता हूँ: {ctx.last_response_text}",
+                    "en-IN": f"Repeating: {ctx.last_response_text}"
+                }.get(lang, f"Repeating: {ctx.last_response_text}")
+            else:
+                msg = {
+                    "mr-IN": "मी सिटीलिंक नाशिक व्हॉइस असिस्टंट आहे. आपल्याला कोठे प्रवास करायचा आहे किंवा कोणत्या बसची माहिती हवी आहे?",
+                    "hi-IN": "मैं सिटीलिंक नाशिक वॉइस असिस्टेंट हूँ। आपको कहाँ जाना है या किस बस की जानकारी चाहिए?",
+                    "en-IN": "I am CityLinc Nashik Voice Assistant. Where would you like to travel or which bus information do you need?"
+                }.get(lang, "How can I assist you with CityLinc buses?")
+            return self._response(msg, "repeat", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2E. Helpline, Lost & Found, and Complaints Intent
+        # -------------------------------------------------------------
+        if intent == "helpline_complaint":
+            msg = {
+                "mr-IN": "बसमध्ये सामान विसरल्यास, तक्रारीसाठी किंवा चौकशीसाठी सिटीलिंक टोल-फ्री हेल्पलाइन १८०० २३३ ००८८ (1800 233 0088) किंवा ०२५३-२५७८५०० (0253-2578500) वर संपर्क साधावा. तसेच जुने सीबीएस (मेळा बसस्थानक) किंवा निमाणी येथील सिटीलिंक नियंत्रण कक्षात (Control Room) थेट जाऊन बस क्रमांक व वेळ सांगून नोंद करता येते.",
+                "hi-IN": "बस में सामान छूटने या शिकायत दर्ज करने के लिए सिटीलिंक टोल-फ्री हेल्पलाइन 1800 233 0088 या 0253-2578500 पर संपर्क करें। आप पुराने सीबीएस या निमाणी स्थित सिटीलिंक कंट्रोल रूम में भी सीधे जाकर बस नंबर व समय बताकर रिपोर्ट कर सकते हैं।",
+                "en-IN": "For lost baggage, complaints, or inquiries, please call CityLinc toll-free helpline 1800 233 0088 or 0253-2578500. You may also visit the CityLinc Control Room at Old CBS (Mela Stand) or Nimani with your route number and departure time."
+            }.get(lang, "CityLinc Helpline: 1800 233 0088 or 0253-2578500. Control Room at Old CBS and Nimani.")
+            return self._response(msg, "helpline_complaint", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2F. Digital Payment Modes & UPI Intent
+        # -------------------------------------------------------------
+        if intent == "payment_modes":
+            msg = {
+                "mr-IN": "होय, सिटीलिंक बसेसमध्ये सर्व वाहकांकडे (Conductors) इलेक्ट्रॉनिक तिकीट मशिनवर UPI QR कोड उपलब्ध असतो, ज्याद्वारे तुम्ही PhonePe, Google Pay किंवा Paytm ने डिजिटल पेमेंट करून तिकीट काढू शकता. तसेच रोख रक्कम (Cash) आणि 'चलो स्मार्ट कार्ड' (Chalo Card) देखील स्वीकारले जाते.",
+                "hi-IN": "हाँ, सिटीलिंक बसों में सभी कंडक्टरों के पास इलेक्ट्रॉनिक टिकट मशीन पर UPI QR कोड उपलब्ध रहता है, जिससे आप PhonePe, Google Pay या Paytm से भुगतान कर सकते हैं। इसके अलावा नकद (Cash) और चलो स्मार्ट कार्ड भी मान्य हैं।",
+                "en-IN": "Yes, CityLinc bus conductors carry electronic ticket machines equipped with dynamic UPI QR codes for payments via PhonePe, Google Pay, and Paytm. Cash payments and Chalo Smart Cards are also fully accepted."
+            }.get(lang, "UPI (PhonePe, Google Pay), Cash, and Chalo Smart Card are accepted on all CityLinc buses.")
+            return self._response(msg, "payment_modes", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2G. Luggage & Baggage Rules Intent
+        # -------------------------------------------------------------
+        if intent == "luggage":
+            msg = {
+                "mr-IN": "सिटीलिंक नियमांनुसार प्रवाशांसोबत १५ किलोपर्यंतचे (15 kg) वैयक्तिक सामान (उदा. हँडबॅग किंवा सामान्य बॅग) मोफत नेता येते. त्यापेक्षा जास्त वजनाचे किंवा मोठे व्यावसायिक सामान असल्यास एका बॅगसाठी अर्धे तिकीट (५०% भाडे) लगेज शुल्क म्हणून आकारले जाते.",
+                "hi-IN": "सिटीलिंक नियमानुसार 15 किलोग्राम तक का व्यक्तिगत सामान (जैसे हैंडबैग या सूटकेस) मुफ्त ले जाया जा सकता है। इससे अधिक या बड़े व्यावसायिक सामान के लिए प्रति बैग 50% (आधा टिकट) लगेज शुल्क लागू होता है।",
+                "en-IN": "Under CityLinc rules, personal baggage up to 15 kg is free of charge. For excess or bulky commercial luggage, a half-ticket (50% fare) is charged per bag as luggage fee."
+            }.get(lang, "Personal luggage up to 15 kg is free. Excess luggage is charged at 50% half-ticket fare.")
+            return self._response(msg, "luggage", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2H. Senior Citizen Concession Intent
+        # -------------------------------------------------------------
+        if intent == "senior_citizen":
+            msg = {
+                "mr-IN": "सिटीलिंक बसेसमध्ये ६५ वर्षे (65 years) व त्यावरील ज्येष्ठ नागरिकांसाठी नाशिक महानगरपालिकेमार्फत विशेष सवलतीचा स्मार्ट पास मिळतो. दैनंदिन प्रवासासाठी वैध वयाचा पुरावा (आधार कार्ड किंवा ज्येष्ठ नागरिक ओळखपत्र) आवश्यक असतो. अधिक माहितीसाठी सीबीएस किंवा निमाणी येथील पास केंद्रावर संपर्क साधावा.",
+                "hi-IN": "सिटीलिंक बसों में 65 वर्ष और उससे अधिक आयु के वरिष्ठ नागरिकों के लिए नाशिक नगर निगम द्वारा रियायती स्मार्ट पास प्रदान किया जाता है। इसके लिए आधार कार्ड या वरिष्ठ नागरिक पहचान पत्र आवश्यक है।",
+                "en-IN": "CityLinc provides concessional transit smart passes for senior citizens aged 65 and above through Nashik Municipal Corporation. Valid age proof (Aadhaar or Senior Citizen ID) is required at CBS or Nimani pass counters."
+            }.get(lang, "Senior citizens aged 65+ receive concessional passes with valid ID proof at CityLinc counters.")
+            return self._response(msg, "senior_citizen", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2I. Divyang / Disabled Concession Intent
+        # -------------------------------------------------------------
+        if intent == "divyang":
+            msg = {
+                "mr-IN": "सिटीलिंक बस सेवेत ४०% किंवा त्याहून अधिक दिव्यांगत्व (Disability) असलेल्या व्यक्तींसाठी नाशिक महानगरपालिकेकडून मोफत किंवा १००% सवलतीचा वार्षिक बस पास दिला जातो. हा पास मिळवण्यासाठी युडीआयडी (UDID) कार्ड किंवा जिल्हा शासकीय रुग्णालयाचे प्रमाणपत्र आवश्यक असते.",
+                "hi-IN": "सिटीलिंक बस सेवा में 40% या अधिक दिव्यांगता वाले यात्रियों के लिए नाशिक नगर निगम द्वारा निःशुल्क/100% रियायती पास प्रदान किया जाता है। इसके लिए UDID कार्ड या जिला सिविल अस्पताल का प्रमाण पत्र आवश्यक है।",
+                "en-IN": "For passengers with 40% or more disability, Nashik Municipal Corporation issues free/100% concessional CityLinc bus passes upon presentation of a valid UDID card or Civil Hospital certificate."
+            }.get(lang, "Persons with 40%+ disability are eligible for free/concessional passes with UDID card.")
+            return self._response(msg, "divyang", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2J. Service Hours & Night Bus Intent
+        # -------------------------------------------------------------
+        if intent == "service_hours":
+            msg = {
+                "mr-IN": "सिटीलिंक बसेस नाशिक शहरात दररोज सकाळी साधारण ५:३० (5:30 AM) वाजल्यापासून रात्री १०:३० ते ११:०० (10:30 to 11:00 PM) वाजेपर्यंत धावतात. मध्यरात्री १२ नंतर नियमित सिटी बस सेवा उपलब्ध नसते. नाशिक रोड रेल्वे स्थानक ते सीबीएस दरम्यान पहाटे ५:०० वाजल्यापासूनच बसेस सुरू होतात.",
+                "hi-IN": "सिटीलिंक बसें नाशिक शहर में प्रतिदिन सुबह 5:30 बजे से रात 10:30 से 11:00 बजे तक चलती हैं। मध्यरात्रि 12 बजे के बाद नियमित सिटी बस सेवा उपलब्ध नहीं रहती। नाशिक रोड रेलवे स्टेशन से सीबीएस के लिए सुबह 5:00 बजे से ही बसें शुरू हो जाती हैं।",
+                "en-IN": "CityLinc buses operate daily from approx. 5:30 AM to 10:30–11:00 PM across Nashik. Regular city services do not run past midnight. Routes between Nashik Road Railway Station and CBS start early at 5:00 AM."
+            }.get(lang, "CityLinc operates from 5:30 AM to 11:00 PM daily. Services between Nashik Road and CBS start at 5:00 AM.")
+            return self._response(msg, "service_hours", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2K. Station Difference Intent (Old CBS vs New CBS / Thakkar Bazaar)
+        # -------------------------------------------------------------
+        if intent == "station_difference":
+            msg = {
+                "mr-IN": "जुने सीबीएस (मेळा बसस्थानक / Old CBS) हे सिटीलिंक स्थानिक नाशिक शहर बसेसचे मुख्य केंद्र आहे, जिथून नाशिक शहरात आणि त्र्यंबकेश्वर, सिन्नर अशा भागांसाठी बसेस सुटतात. तर नवीन सीबीएस (ठक्कर बाजार / महामार्ग / New CBS) हे एसटी महामंडळाचे (MSRTC) बसस्थानक आहे, जिथून पुणे, मुंबई, धुळे, छत्रपती संभाजीनगर अशा लांब पल्ल्याच्या एसटी बसेस सुटतात. दोन्ही स्थानके साधारण ५०० मीटर अंतरावर आहेत.",
+                "hi-IN": "पुराना सीबीएस (CBS / Mela Stand) सिटीलिंक लोकल सिटी बसों का मुख्य डिपो है जहाँ से नाशिक शहर की सभी बसें मिलती हैं। जबकि नया सीबीएस (ठक्कर बाजार / New CBS) MSRTC एसटी बस स्टैंड है जहाँ से पुणे, मुंबई जैसी लंबी दूरी की एसटी बसें चलती हैं। दोनों एक-दूसरे से लगभग 500 मीटर की दूरी पर हैं।",
+                "en-IN": "Old CBS (CBS / Mela Stand) is the main hub for CityLinc local intra-city buses. New CBS (Thakkar Bazaar / Mahamarg) is the MSRTC state depot for long-distance inter-city ST buses to Mumbai, Pune, etc. They are approximately 500 meters apart."
+            }.get(lang, "Old CBS is for local CityLinc buses; New CBS (Thakkar Bazaar) is for MSRTC inter-city buses.")
+            return self._response(msg, "station_difference", lang=lang)
 
         # -------------------------------------------------------------
         # 3. Location Declaration ("मी KBT Circle जवळ आहे", "I am at CBS")
@@ -1585,13 +1777,6 @@ class ContextEngine:
             norm,
             re.IGNORECASE
         )
-        if m_hi:
-            orig = self._clean_token(m_hi.group(1))
-            dest = self._clean_token(m_hi.group(2))
-            if dest.lower() not in invalid_dest_particles and len(dest) >= 2 and len(orig) >= 2:
-                return orig, dest
-
-        return None
         if m_hi:
             orig = self._clean_token(m_hi.group(1))
             dest = self._clean_token(m_hi.group(2))

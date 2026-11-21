@@ -73,7 +73,10 @@ LOCATION_ALIASES: Dict[str, List[str]] = {
     "byk college": ["byk college", "byk", "बीवायके", "बीवायके कॉलेज", "बी.वाय.के.", "b.y.k. college", "b.y.k.", "ryk college", "ryk", "hpt college", "एचपीटी"],
     "ramkund": ["ramkund", "रामकुंड", "गोदावरी घाट", "godavari ghat", "panchavati ghat", "काळाराम मंदिर", "kalaram mandir", "काळाराम", "kalaram"],
     "someshwar": ["someshwar", "सोमेश्वर", "someshwar mandir", "सोमेश्वर मंदिर", "someshwar waterfall"],
-    "kk wagh": ["k.k. wagh", "kk wagh", "केके वाघ", "के.के. वाघ", "के के वाघ", "k k wagh", "k.k. wagh college", "kk wagh college"]
+    "kk wagh": ["k.k. wagh", "kk wagh", "केके वाघ", "के.के. वाघ", "के के वाघ", "k k wagh", "k.k. wagh college", "kk wagh college"],
+    "rajiv gandhi bhavan": ["rajiv gandhi bhavan", "राजीव गांधी भवन", "महानगरपालिका मुख्यालय", "मनपा मुख्यालय", "राजीव गांधी भवन नाशिक", "rajivgandhibhavan"],
+    "sula": ["sula", "sula vineyards", "सुला वाइनयार्ड", "सुला वाइनयार्ड्स", "सुला", "गोवर्धन", "govardhan"],
+    "thakkar bazaar": ["thakkar bazaar", "ठक्कर बाजार", "नवीन सीबीएस", "new cbs"]
 }
 
 

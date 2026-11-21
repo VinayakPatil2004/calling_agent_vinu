@@ -54,7 +54,17 @@ REAL_CITIZEN_QUERIES = [
     ("Bhaiya, CBS se Nashik Road ke liye next bus kab hai?", "timetable", "hi-IN"),
     ("Nimani to Trimbakeshwar direct bus available hai kya?", "route", "en-IN"),
     ("How to reach Gangapur Road from Railway Station?", "route", "en-IN"),
-    ("Kiraya kitna lagega CBS se Dwarka ka?", "fare", "hi-IN")
+    ("Kiraya kitna lagega CBS se Dwarka ka?", "fare", "hi-IN"),
+
+    # 8. Citizen Customer Service & Telephony Helpline
+    ("माझी बॅग बसमध्ये विसरली, तक्रार कुठे करायची?", "customer_service", "mr-IN"),
+    ("सिटीलिंकचा हेल्पलाइन नंबर काय आहे?", "customer_service", "mr-IN"),
+    ("बसमध्ये फोनपे किंवा गुगल पे चालते का?", "customer_service", "mr-IN"),
+    ("सामानाचे वेगळे तिकीट लागते का?", "customer_service", "mr-IN"),
+    ("ज्येष्ठ नागरिकांसाठी तिकीटात सवलत आहे का?", "customer_service", "mr-IN"),
+    ("दिव्यांगांसाठी काय सवलत आहे?", "customer_service", "mr-IN"),
+    ("रात्री किती वाजेपर्यंत बसेस चालू असतात?", "customer_service", "mr-IN"),
+    ("नवीन सीबीएस आणि जुन्या सीबीएस मध्ये काय फरक आहे?", "customer_service", "mr-IN")
 ]
 
 
