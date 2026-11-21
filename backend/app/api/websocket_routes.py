@@ -422,8 +422,13 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                             speech_text = format_text_for_speech(reply, lang=detected_lang)
                         except Exception as e:
                             logger.error(f"LLM generation error: {e}")
-                            reply = "I apologize, I encountered an issue retrieving the information. Please ask again."
-                            speech_text = reply
+                            err_msgs = {
+                                "mr-IN": "क्षमस्व, माहिती मिळवण्यात अडचण आली. कृपया पुन्हा विचारा.",
+                                "hi-IN": "क्षमा करें, जानकारी प्राप्त करने में समस्या आई। कृपया पुनः प्रयास करें।",
+                                "en-IN": "I apologize, I encountered an issue retrieving the information. Please ask again."
+                            }
+                            reply = err_msgs.get(detected_lang, err_msgs["mr-IN"])
+                            speech_text = format_text_for_speech(reply, lang=detected_lang)
 
                 # Check interruption after LLM
                 if session.is_interrupted or current_turn != session.current_turn_id:

@@ -162,3 +162,32 @@ async def test_8_tier3_local_semantic_fallback():
     assert len(reply) > 10
     assert "सिटीलिंक" in reply
     assert "**" not in reply  # Voice sanitized
+
+
+@pytest.mark.asyncio
+async def test_9_unknown_transit_tool_error_handling():
+    """
+    Acceptance Criterion 2:
+    Unknown or unsupported tool names return a structured error dictionary
+    without raising unhandled exceptions.
+    """
+    res = await execute_transit_tool("non_existent_transit_tool", {})
+    assert "error" in res
+    assert "non_existent_transit_tool" in res["error"]
+
+
+def test_10_clean_text_for_voice_edge_cases():
+    """
+    Acceptance Criterion 5:
+    Edge-case voice text sanitization: multi-line markdown headers, bullets,
+    emojis, and mixed English/Marathi scripts.
+    """
+    complex_text = "### महत्वाचे:\n- बस *१०१* (वेळ: ०८:००) ⏰\n- तिकीट दर: ₹१५ [नियम](http://fares.gov)\n"
+    sanitized = clean_text_for_voice(complex_text)
+    assert "#" not in sanitized
+    assert "*" not in sanitized
+    assert "⏰" not in sanitized
+    assert "http" not in sanitized
+    assert "१०१" in sanitized
+    assert "०८:००" in sanitized
+    assert "₹१५" in sanitized
