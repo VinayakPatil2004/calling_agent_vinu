@@ -471,6 +471,90 @@ class TransitRouteEngine:
                     is_ambiguous=False
                 )
 
+            # Special verified mapping for Muktidham (Nashik Road primary junction)
+            if matched_alias_canonical == "muktidham" or clean_q in ("muktidham", "मुक्तीधाम", "मुक्तिधाम"):
+                matched_sids = {529, 530}
+                canonical_name = "muktidham"
+                display_name = "Muktidham (Boarding: Datta Mandir / Nashik Road)"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["Datta Mandir (Nashik Road) (D)", "Datta Mandir (Nashik Road) (U)"],
+                    is_ambiguous=False
+                )
+
+            # Special verified mapping for BYK College / HPT College (College Road)
+            if matched_alias_canonical == "byk college" or clean_q in ("byk college", "byk", "बीवायके", "बीवायके कॉलेज"):
+                matched_sids = {721, 1011}
+                canonical_name = "byk college"
+                display_name = "BYK College (Boarding: HPT College / College Road)"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["HPT College (U)", "HPT College (D)"],
+                    is_ambiguous=False
+                )
+
+            # Special verified mapping for College Road
+            if matched_alias_canonical == "college road" or clean_q in ("college road", "कॉलेज रोड"):
+                matched_sids = {721, 1011, 28, 1010}
+                canonical_name = "college road"
+                display_name = "College Road (Boarding: HPT College / Model Colony)"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["HPT College (U)", "HPT College (D)", "Bhosla College/Model Colony (U)", "Bhosla College/Model Colony (D)"],
+                    is_ambiguous=False
+                )
+
+            # Special verified mapping for Ramkund / Godavari Ghat (Panchavati Karanja)
+            if matched_alias_canonical == "ramkund" or clean_q in ("ramkund", "रामकुंड", "गोदावरी घाट"):
+                matched_sids = {704, 707, 956}
+                canonical_name = "ramkund"
+                display_name = "Ramkund (Boarding: Panchavati Karanja)"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["Panchavati Karanja (D)", "Panchavati Karanja  1 (U)", "Panchavati Karanja 2 (U)"],
+                    is_ambiguous=False
+                )
+
+            # Special verified mapping for Someshwar
+            if matched_alias_canonical == "someshwar" or clean_q in ("someshwar", "सोमेश्वर"):
+                matched_sids = {290}
+                canonical_name = "someshwar"
+                display_name = "Someshwar"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["Someshwar (D)"],
+                    is_ambiguous=False
+                )
+
+            # Special verified mapping for K.K. Wagh College
+            if matched_alias_canonical == "kk wagh" or clean_q in ("kk wagh", "केके वाघ", "k.k. wagh"):
+                matched_sids = {101, 103, 1787, 1788}
+                canonical_name = "kk wagh"
+                display_name = "K.K. Wagh College"
+                return ResolvedPlace(
+                    query_text=place_query,
+                    canonical_name=canonical_name,
+                    display_name=display_name,
+                    matched_station_ids=sorted(list(matched_sids)),
+                    sample_stops=["K.K.Wagh College (U)", "K.K.Wagh College (D)"],
+                    is_ambiguous=False
+                )
+
             canonical_name = matched_alias_canonical
             display_name = matched_alias_canonical.title()
             aliases = LOCATION_ALIASES[matched_alias_canonical]

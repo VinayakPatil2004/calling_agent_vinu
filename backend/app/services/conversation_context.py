@@ -275,13 +275,13 @@ class ContextEngine:
         # 8. Fare / Bus Pass Query (Strict Unicode-aware matching preventing Marathi पासून / पासुन collision)
         is_pass_phrase = any(w in norm for w in [
             "bus pass", "student pass", "monthly pass", "daily pass", "pass rate", "pass price", "pass cost",
-            "बस पास", "विद्यार्थी पास", "मासिक पास", "दैनिक पास", "पास दर", "पासचे दर", "पास बद्दल", "पास पाहिजे",
-            "पास हवा", "पास मिळेल का", "पास कसा काढायचा"
+            "बस पास", "विद्यार्थी पास", "विद्यार्थ्यांसाठी", "मासिक पास", "दैनिक पास", "पास दर", "पासचे दर", "पास बद्दल", "पास पाहिजे",
+            "पास हवा", "पास मिळेल का", "पास कसा काढायचा", "सवलत", "सवलती", "सवलत कशी मिळते", "concession", "discount"
         ])
         t_no_from = re.sub(r'पा(?:सू|सु)न[ा-्]*', '', norm)
         tokens = set(re.findall(r'[a-zA-Z0-9\u0900-\u097F]+', t_no_from))
         has_pass_token = "पास" in tokens or "pass" in tokens
-        has_fare_token = any(tok in tokens for tok in ["भाडं", "भाडे", "तिकीट", "तिकिट", "किराया", "टिकट", "fare", "ticket", "cost", "price"])
+        has_fare_token = any(tok in tokens for tok in ["भाडं", "भाडे", "तिकीट", "तिकिट", "किराया", "टिकट", "fare", "ticket", "cost", "price", "सवलत", "मुलाचे", "मुलांचे", "बालक"])
 
         if is_pass_phrase or has_pass_token or has_fare_token:
             return "fare"
@@ -291,7 +291,7 @@ class ContextEngine:
             return "stops"
 
         # 10. Greetings
-        if any(re.search(rf'\b{re.escape(w)}\b', norm, re.IGNORECASE) for w in ["hello", "hi", "namaste", "नमस्कार", "नमस्ते", "का हाल"]):
+        if any(re.search(rf'(?:^|\s){re.escape(w)}(?:[\s\?\.!,]|$)', norm, re.IGNORECASE) for w in ["hello", "hi", "namaste", "नमस्कार", "नमस्ते", "का हाल", "प्रणाम", "सुप्रभात"]):
             return "greeting"
 
         # 11. Route Search Fallback when place aliases are combined with travel prepositions
@@ -573,7 +573,18 @@ class ContextEngine:
             return self._response(msg, "thanks", lang=lang)
 
         # -------------------------------------------------------------
-        # 2B. Number Pronunciation Preference Intent
+        # 2B. Greeting Intent
+        # -------------------------------------------------------------
+        if intent == "greeting":
+            msg = {
+                "mr-IN": "नमस्कार! मी सिटीलिंक नाशिक व्हॉइस असिस्टंट आहे. मी आपल्याला बस मार्ग, वेळापत्रक आणि तिकीट दरांची माहिती देऊ शकतो. आपल्याला कोठे जायचे आहे किंवा कोणत्या बसची माहिती हवी आहे?",
+                "hi-IN": "नमस्ते! मैं सिटीलिंक नाशिक वॉइस असिस्टेंट हूँ। मैं आपको बस रूट, समय सारणी और टिकट किराए की जानकारी दे सकता हूँ। आपको कहाँ जाना है या किस बस की जानकारी चाहिए?",
+                "en-IN": "Hello! I am your CityLinc Nashik Voice Assistant. I can help you with bus routes, timetables, and fares. Where would you like to travel or which bus information do you need?"
+            }.get(lang, "Hello! How can I assist with your CityLinc transit journey today?")
+            return self._response(msg, "greeting", lang=lang)
+
+        # -------------------------------------------------------------
+        # 2C. Number Pronunciation Preference Intent
         # -------------------------------------------------------------
         if intent == "number_pronunciation_preference":
             t_low = user_text.lower()
@@ -975,6 +986,22 @@ class ContextEngine:
         if orig_only and ctx.destination:
             return self._handle_route_search(ctx, orig_only, ctx.destination, lang=lang, user_text=user_text)
 
+        # Check if user asked which buses stop at a place (e.g. "मुक्तीधामजवळ कोणती बस थांबते?")
+        if any(w in user_text for w in ["कोणती बस थांबते", "कोणती गाडी थांबते", "कोणत्या बसेस", "कोणत्या गाड्या", "थांबते", "रुकती है"]):
+            cand_place = route_engine.resolve_place(user_text)
+            if cand_place.matched_station_ids:
+                sids = set(cand_place.matched_station_ids)
+                passing_rnos = sorted(list({r.get("rno") for r in knowledge_service.routes for s in r.get("stops", []) if s.get("stationid") in sids and r.get("rno")}))
+                if passing_rnos:
+                    sample_rnos = ", ".join(passing_rnos[:4])
+                    more = f" आणि इतर {len(passing_rnos)-4} मार्ग" if len(passing_rnos) > 4 else ""
+                    msg = {
+                        "mr-IN": f"{cand_place.display_name} येथे थांबणारे प्रमुख बस मार्ग: {sample_rnos}{more}. तुम्हाला कोठे प्रवास करायचा आहे?",
+                        "hi-IN": f"{cand_place.display_name} पर रुकने वाले मुख्य बस रूट: {sample_rnos}{more}। आपको कहाँ जाना है?",
+                        "en-IN": f"Main routes serving {cand_place.display_name}: Routes {sample_rnos}{more}. Where would you like to travel?"
+                    }.get(lang, f"Routes serving {cand_place.display_name}: {sample_rnos}.")
+                    return self._response(msg, "stops", lang=lang)
+
         # Contextual bare stop slot-filling when waiting for origin or destination
         resolved_bare = route_engine.resolve_place(user_text)
         if resolved_bare.matched_station_ids:
@@ -983,32 +1010,72 @@ class ContextEngine:
             elif ctx.origin and not ctx.destination:
                 return self._handle_route_search(ctx, ctx.origin, user_text, lang=lang, user_text=user_text)
             elif not ctx.origin and not ctx.destination:
-                # Standalone stop query with no context yet (Test Case D & E)
-                ctx.origin = resolved_bare.canonical_name.title()
-                ctx.origin_display = resolved_bare.display_name
-                msg = {
-                    "mr-IN": f"समजले, तुम्ही {ctx.origin_display} येथून प्रवास सुरू करणार आहात. तुम्हाला कोठे जायचे आहे? (उदा. Nashik Road, Panchavati, CBS).",
-                    "hi-IN": f"समझ गया, आप {ctx.origin_display} से यात्रा शुरू कर रहे हैं। आपको कहाँ जाना है? (जैसे Nashik Road, Panchavati, CBS)।",
-                    "en-IN": f"Understood, starting from {ctx.origin_display}. Where would you like to travel to? (e.g., Nashik Road, Panchavati, CBS)."
-                }.get(lang, f"Starting from {ctx.origin_display}. Where would you like to go?")
-                return self._response(msg, "route_search", lang=lang)
+                # If query indicates destination direction (e.g. 'त्र्यंबकला', 'to Trimbak', 'मला त्र्यंबक')
+                is_dest_direction = (
+                    bool(re.search(r'([a-zA-Z0-9\u0900-\u097F]+?)(?:ला|कडे|पर्यंत)(?:[\s\?\.!,]|$)', user_text)) or
+                    any(w in user_text for w in ["जायचे", "जायचं", "जाना है", "जाण्यासाठी", "कधी हाय", "गाडी कधी", "बस कधी", "बस आहे का", "गाडी जाते", "बस जाते"])
+                ) and not bool(re.search(r'(?:वरून|पा(?:सू|सु)न|तून|हून|कडून|\b(?:से|se)\b)', user_text))
+                if is_dest_direction:
+                    ctx.destination = resolved_bare.canonical_name.title()
+                    ctx.destination_display = resolved_bare.display_name
+                    msg = {
+                        "mr-IN": f"समजले, तुम्हाला {ctx.destination_display} ला जायचे आहे. कृपया तुम्ही कोणत्या थांब्यावरून किंवा भागातून प्रवास सुरू करणार आहात ते सांगा.",
+                        "hi-IN": f"समझ गया, आपको {ctx.destination_display} जाना है। कृपया बताएं कि आप किस स्टॉप से यात्रा शुरू करेंगे।",
+                        "en-IN": f"Understood, your destination is {ctx.destination_display}. Where will you be boarding or starting your journey from?"
+                    }.get(lang, f"Destination is {ctx.destination_display}. Where are you starting from?")
+                    return self._response(msg, "route_search", lang=lang)
+                else:
+                    # Standalone stop query with no context yet (Test Case D & E)
+                    ctx.origin = resolved_bare.canonical_name.title()
+                    ctx.origin_display = resolved_bare.display_name
+                    msg = {
+                        "mr-IN": f"समजले, तुम्ही {ctx.origin_display} येथून प्रवास सुरू करणार आहात. तुम्हाला कोठे जायचे आहे? (उदा. Nashik Road, Panchavati, CBS).",
+                        "hi-IN": f"समझ गया, आप {ctx.origin_display} से यात्रा शुरू कर रहे हैं। आपको कहाँ जाना है? (जैसे Nashik Road, Panchavati, CBS)।",
+                        "en-IN": f"Understood, starting from {ctx.origin_display}. Where would you like to travel to? (e.g., Nashik Road, Panchavati, CBS)."
+                    }.get(lang, f"Starting from {ctx.origin_display}. Where would you like to go?")
+                    return self._response(msg, "route_search", lang=lang)
             elif ctx.origin and ctx.destination:
                 ctx.destination = resolved_bare.canonical_name.title()
                 ctx.destination_display = resolved_bare.display_name
                 return self._handle_route_search(ctx, ctx.origin, ctx.destination, lang=lang, user_text=user_text)
 
+        # Standalone Route Number Query (e.g. "मार्ग १०१", "Route 201")
+        standalone_rno = self._extract_route_number(user_text)
+        if standalone_rno and standalone_rno in knowledge_service.known_rnos and not parsed_od and not dest_only and intent not in ("next_bus", "timetable"):
+            ctx.selected_rno = standalone_rno
+            r_list = knowledge_service.routes_by_number.get(standalone_rno, [])
+            r_name = r_list[0].get("routename", "") if r_list else ""
+            n_stops = len(r_list[0].get("stops", [])) if r_list else 0
+            msg = {
+                "mr-IN": f"मार्ग {standalone_rno} ({r_name}): या मार्गावर एकूण {n_stops} थांबे आहेत. आपल्याला या मार्गाची वेळ, थांबे किंवा प्रवासाचा मार्ग जाणून घ्यायचा आहे का?",
+                "hi-IN": f"रूट {standalone_rno} ({r_name}): इस रूट पर कुल {n_stops} स्टॉप हैं। क्या आप इस रूट का समय या स्टॉप जानना चाहते हैं?",
+                "en-IN": f"Route {standalone_rno} ({r_name}) serves {n_stops} stops. Would you like to check its timetable schedule or stops?"
+            }.get(lang, f"Route {standalone_rno} ({r_name}) has {n_stops} stops.")
+            return self._response(msg, "route_search", lang=lang)
+
         # -------------------------------------------------------------
-        # 9. Next Bus Follow-Up Query
+        # 9. Next Bus & Timetable Queries
         # -------------------------------------------------------------
-        if intent == "next_bus":
-            if ctx.selected_rno or ctx.selected_route_id:
-                target_r = str(ctx.selected_route_id or ctx.selected_rno)
+        if intent in ("next_bus", "timetable"):
+            rno_in_text = self._extract_route_number(user_text)
+            target_r = rno_in_text or str(ctx.selected_route_id or ctx.selected_rno or "")
+            q_mode = "all"
+            u_low = user_text.lower()
+            if any(w in u_low for w in ["पहिली", "first", "सकाळची"]):
+                q_mode = "first"
+            elif any(w in u_low for w in ["शेवटची", "last", "रात्रीची"]):
+                q_mode = "last"
+            elif any(w in u_low for w in ["पुढची", "next", "पुढील", "अगली"]):
+                q_mode = "next"
+
+            if target_r and target_r in knowledge_service.known_rnos:
+                ctx.selected_rno = target_r
                 b_name = ctx.boarding_stop_name
                 tt_res = timetable_engine.query_route_departures(
                     target_r,
                     boarding_stop_id=ctx.boarding_stop_id,
                     boarding_stop_name=b_name,
-                    query_mode="next"
+                    query_mode=q_mode
                 )
                 if tt_res.success and tt_res.trips_count > 0:
                     ctx.last_timetable_response = tt_res.model_dump()
@@ -1017,7 +1084,7 @@ class ContextEngine:
                         "hi-IN": tt_res.message_hi,
                         "en-IN": tt_res.message_en
                     }.get(lang, tt_res.message_en)
-                    return self._response(reply, "next_bus", lang=lang)
+                    return self._response(reply, intent, lang=lang)
 
             if ctx.origin and ctx.destination:
                 tt_res = timetable_engine.get_next_bus_for_od(ctx.origin, ctx.destination)
@@ -1028,20 +1095,40 @@ class ContextEngine:
                         "hi-IN": tt_res.message_hi,
                         "en-IN": tt_res.message_en
                     }.get(lang, tt_res.message_en)
-                    return self._response(reply, "next_bus", lang=lang)
+                    return self._response(reply, intent, lang=lang)
 
             ask_msg = {
                 "mr-IN": "तुम्हाला कोणत्या मार्गाची किंवा कुठून कुठे जाणाऱ्या बसची वेळ जाणून घ्यायची आहे? कृपया सांगा.",
                 "hi-IN": "आप किस रूट या कहाँ से कहाँ तक की बस का समय जानना चाहते हैं? कृपया बताएं।",
-                "en-IN": "Which route or origin-destination would you like the next bus timing for? Please let me know."
+                "en-IN": "Which route or origin-destination would you like the timing for? Please let me know."
             }.get(lang, "Please specify the route or origin and destination.")
-            return self._response(ask_msg, "next_bus", lang=lang)
+            return self._response(ask_msg, intent, lang=lang)
 
         # -------------------------------------------------------------
         # 10. Fare & Bus Pass Query
         # -------------------------------------------------------------
         if intent == "fare":
             t_norm = user_text.lower()
+
+            # Child fare check
+            if any(w in t_norm for w in ["मुलगा", "मुलगी", "मुलाचे", "मुलांचे", "लहान मूल", "बालक", "child", "children", "kid", "kids", "बच्चे", "बच्चा"]) or ("वय" in t_norm and re.search(r'\b(?:[१-९]|1[0-2]|[1-9])\b', t_norm)):
+                msg = {
+                    "mr-IN": "सिटीलिंक नियमांनुसार ५ वर्षांखालील बालकांसाठी प्रवास मोफत आहे. ५ ते १२ वर्षे वयोगटातील बालकांसाठी ५०% (अर्धे तिकीट) दर आकारला जातो. १२ वर्षांवरील प्रवाशांना पूर्ण तिकीट लागू होते.",
+                    "hi-IN": "सिटीलिंक नियमानुसार 5 वर्ष से कम उम्र के बच्चों के लिए यात्रा मुफ्त है। 5 से 12 वर्ष के बच्चों के लिए 50% (आधा टिकट) किराया लगता है। 12 वर्ष से अधिक उम्र के लिए पूरा टिकट लागू होता है।",
+                    "en-IN": "Under CityLinc rules, travel is free for children under 5 years. Children aged 5 to 12 receive a 50% concession (half ticket). Full adult fare applies above age 12."
+                }.get(lang, "Children under 5 travel free; 5 to 12 pay 50% fare.")
+                return self._response(msg, "fare", lang=lang)
+
+            # Student concession check
+            if any(w in t_norm for w in ["student", "विद्यार्थी", "विद्यार्थ्यांसाठी", "छात्र", "सवलत", "सवलती"]):
+                msg = {
+                    "mr-IN": "सिटीलिंक विद्यार्थी पास (Student Pass): ३० दिवसांच्या मासिक पासवर ५०% सवलत आहे, आणि ९० दिवसांच्या त्रैमासिक पासवर ६६.६०% सवलत मिळते. हा पास नाशिक शहरातील सर्व सामान्य बस प्रवासासाठी वैध आहे.",
+                    "hi-IN": "सिटीलिंक छात्र पास (Student Pass): 30 दिनों के पास पर 50% छूट और 90 दिनों के पास पर 66.60% छूट मिलती है। यह नाशिक शहर की सभी बसों में मान्य है।",
+                    "en-IN": "CityLinc Student Bus Pass: 50% concession on 30-Day monthly pass and 66.60% concession on 90-Day quarterly pass across all Nashik routes."
+                }.get(lang, "Student pass offers 50% discount for 30 days and 66.6% discount for 90 days.")
+                return self._response(msg, "fare", lang=lang)
+
+            # General bus pass check
             t_no_from = re.sub(r'पा(?:सू|सु)न[ा-्]*', '', t_norm)
             tokens = set(re.findall(r'[a-zA-Z0-9\u0900-\u097F]+', t_no_from))
             is_pass = any(p in t_norm for p in [
@@ -1051,19 +1138,34 @@ class ContextEngine:
             ]) or "पास" in tokens or "pass" in tokens
 
             if is_pass:
-                if any(w in t_norm for w in ["student", "विद्यार्थी", "छात्र"]):
-                    msg = {
-                        "mr-IN": "सिटीलिंक विद्यार्थी पास (Student Pass): ३० दिवसांच्या मासिक पासवर ५०% सवलत आहे, आणि ९० दिवसांच्या त्रैमासिक पासवर ६६.६०% सवलत मिळते. हा पास नाशिक शहरात सर्वसामान्य बस प्रवासासाठी वैध आहे.",
-                        "hi-IN": "सिटीलिंक छात्र पास (Student Pass): 30 दिनों के पास पर 50% छूट और 90 दिनों के पास पर 66.60% छूट मिलती है। यह नाशिक शहर की सभी बसों में मान्य है।",
-                        "en-IN": "CityLinc Student Bus Pass: 50% concession on 30-Day monthly pass and 66.60% concession on 90-Day quarterly pass across all Nashik routes."
-                    }.get(lang, "Student pass offers 50% discount for 30 days and 66.6% discount for 90 days.")
-                else:
-                    msg = {
-                        "mr-IN": "सिटीलिंक बस पास दर: १ दिवसाचा ओपन पास ₹११०, ७ दिवस ₹५३०, ३० दिवसांचा मासिक पास ₹२,१००, त्रैमासिक पास (९० दिवस) ₹५,२५०, आणि अर्धवार्षिक पास (१८० दिवस) ₹९,४५०. विद्यार्थ्यांना मासिक पासवर ५०% सवलत मिळते.",
-                        "hi-IN": "सिटीलिंक बस पास दर: 1 दिन का पास ₹110, 7 दिन ₹530, 30 दिन का अनलिमिटेड मासिक पास ₹2,100, 90 दिन ₹5,250, और 180 दिन ₹9,450 है। छात्रों को 50% छूट मिलती है।",
-                        "en-IN": "CityLinc All-Route Bus Passes: 1-Day Open Pass is ₹110, 7-Day is ₹530, 30-Day monthly pass is ₹2,100, 90-Day is ₹5,250, and 180-Day is ₹9,450. Students receive 50% concession."
-                    }.get(lang, "CityLinc 30-Day pass is ₹2,100; 90-Day pass is ₹5,250.")
+                msg = {
+                    "mr-IN": "सिटीलिंक बस पास दर: १ दिवसाचा ओपन पास ₹११०, ७ दिवस ₹५३०, ३० दिवसांचा मासिक पास ₹२,१००, त्रैमासिक पास (९० दिवस) ₹५,२५०, आणि अर्धवार्षिक पास (१८० दिवस) ₹९,४५०. विद्यार्थ्यांना मासिक पासवर ५०% सवलत मिळते.",
+                    "hi-IN": "सिटीलिंक बस पास दर: 1 दिन का पास ₹110, 7 दिन ₹530, 30 दिन का अनलिमिटेड मासिक पास ₹2,100, 90 दिन ₹5,250, और 180 दिन ₹9,450 है। छात्रों को 50% छूट मिलती है।",
+                    "en-IN": "CityLinc All-Route Bus Passes: 1-Day Open Pass is ₹110, 7-Day is ₹530, 30-Day monthly pass is ₹2,100, 90-Day is ₹5,250, and 180-Day is ₹9,450. Students receive 50% concession."
+                }.get(lang, "CityLinc 30-Day pass is ₹2,100; 90-Day pass is ₹5,250.")
                 return self._response(msg, "fare", lang=lang)
+
+            # Origin-Destination specific fare check (e.g. "Kiraya kitna lagega CBS se Dwarka ka?")
+            fare_od = self._extract_origin_destination(user_text)
+            if fare_od:
+                f_orig, f_dest = fare_od
+                s_res = route_engine.search_routes(f_orig, f_dest)
+                if s_res.success and s_res.fare_estimate:
+                    fare = s_res.fare_estimate.get("single_fare_inr", 20)
+                    dist = s_res.fare_estimate.get("distance_km", 10.0)
+                    o_disp = s_res.origin.display_name
+                    d_disp = s_res.destination.display_name
+                    fare_bd = s_res.fare_estimate.get("fare_breakdown")
+                    fare_detail_mr = fare_service.format_fare_message(fare_bd, lang="mr-IN") if fare_bd else f"एका व्यक्तीचे तिकीट भाडे ₹{fare} आहे"
+                    fare_detail_hi = fare_service.format_fare_message(fare_bd, lang="hi-IN") if fare_bd else f"एक व्यक्ति का टिकट किराया ₹{fare} है"
+                    fare_detail_en = fare_service.format_fare_message(fare_bd, lang="en-IN") if fare_bd else f"single adult ticket fare is ₹{fare}"
+
+                    msg = {
+                        "mr-IN": f"{o_disp} ते {d_disp} ({dist} किमी) प्रवासासाठी {fare_detail_mr}. (मासिक पासवर ५०% सवलत उपलब्ध).",
+                        "hi-IN": f"{o_disp} से {d_disp} ({dist} किमी) की यात्रा के लिए {fare_detail_hi}। (मासिक पास पर 50% छूट उपलब्ध है)।",
+                        "en-IN": f"For travel between {o_disp} and {d_disp} ({dist} km), {fare_detail_en}. (Monthly pass discount available)."
+                    }.get(lang, f"The fare is ₹{fare}.")
+                    return self._response(msg, "fare", lang=lang)
 
             orig = ctx.origin_display or ctx.origin
             dest = ctx.destination_display or ctx.destination
@@ -1097,6 +1199,22 @@ class ContextEngine:
         }.get(lang, "Please specify your origin and destination.")
         return self._response(fallback_msg, "general", lang=lang, handled_deterministically=False)
 
+    def _extract_route_number(self, text: str) -> Optional[str]:
+        """Extracts route number candidate from query text."""
+        norm = text
+        for d_char, a_digit in DEVANAGARI_DIGITS.items():
+            norm = norm.replace(d_char, a_digit)
+        m = re.search(r'(?:मार्ग|रूट|रुट|route|bus\s*no\.?|बस\s*नं\.?|नंबर)\s*([0-9]{1,4}[a-zA-Z]?)', norm, re.IGNORECASE)
+        if not m:
+            m = re.search(r'(?:^|\s)([0-9]{1,4}[a-zA-Z]?)\s*(?:ची\s+बस|ची|नंबर|नंबरची|number)', norm, re.IGNORECASE)
+        if not m:
+            m = re.match(r'^\s*([0-9]{1,4}[a-zA-Z]?)\s*$', norm)
+        if m:
+            cand = m.group(1).upper()
+            if cand in knowledge_service.known_rnos or cand.isdigit():
+                return cand
+        return None
+
     def _clean_token(self, t: str) -> str:
         val = t.strip()
 
@@ -1108,22 +1226,34 @@ class ContextEngine:
         for voc in vocatives_patterns:
             val = re.sub(voc, ' ', val, flags=re.IGNORECASE)
 
+        # Strip leading time prefixes
+        val = re.sub(r'^(?:सकाळी|दुपारी|संध्याकाळी|रात्री)?\s*(?:[0-9]{1,2}|[०-९]{1,2})\s*(?:वाजता|बजे|am|pm)?\s*', '', val, flags=re.IGNORECASE)
+
         prefixes = [
             "हॅलो,", "हॅलो", "नमस्कार,", "नमस्कार", "नमस्ते,", "नमस्ते", "hello,", "hello",
-            "मला ना ", "मला फक्त ", "मला जरा ", "मला कृपया ", "मला आता ", "मला तर ", "मला सांगा ना ", "मला सांगा ", "मला ",
-            "आम्हाला ", "कृपया मला ", "कृपया ", "ना ", "हो ", "अरे ", "अहो ", "फक्त ",
+            "अरे यार, ", "अरे यार ", "अरे, ", "अहो दादा, ", "अहो दादा ", "भावा, ", "भावा ", "भाऊ, ", "भाऊ ", "दादा, ", "दादा ", "मित्रा, ", "मित्रा ", "यार, ", "यार ",
+            "bhaiya, ", "bhaiya ", "bhai, ", "bhai ", "kiraya kitna lagega ", "kiraya ",
+            "मला ना जरा ", "मला जरा ", "मला ना ", "ना जरा ", "जरा ",
+            "मला फक्त ", "मला कृपया ", "मला आता ", "मला तर ", "मला सांगा ना ", "मला सांगा ", "मला ",
+            "आम्हाला ", "कृपया मला ", "कृपया ", "ना ", "हो ", "फक्त ",
             "मुझे ", "कृपया मुझे ", "please ", "can you tell me ", "i want to go from ", "how to go from ",
             "how can i reach ", "how to get to ", "how do i go to ", "i want to travel from ",
             "i want to go to ", "how to reach ", "from ", "आता ", "ते ", "ते आपलं ", "आपलं ", "आपल्या ", "आपला "
         ]
         suffixes = [
             " बस स्टॉप", " बस स्थानक", " बस स्टँड", " थांबा", " स्टॉप", " बस", " गाडी", " bus", " stop",
+            " ला कसं जायचं", " ला कसे जायचे", " ला कसं", " ला कसे", " कसं जायचं", " कसे जायचे", " कसं", " कसे", " कशी जायची",
+            " कधी हाय", " कधी आहे", " भेटेल का", " मिळेल का", " उपलब्ध आहे का", " जाते का",
+            " जाणारी पुढची गाडी", " जाणारी गाडी", " जाणारी", " पुढची गाडी", " गाडी कधी", " बस कधी",
             " जायचं आहे", " जायचे आहे", " जायचंय", " जायचेय", " जायचं", " जायचे", " जाणे आहे", " जाना है", " जाना",
             " जाण्यासाठी कोणती बस उपलब्ध आहे", " जाण्यासाठी कोणती बस आहे", " जाण्यासाठी कोणती गाडी उपलब्ध आहे",
             " जाण्यासाठी कोणती बस जाते", " जाण्यासाठी बस", " जाण्यासाठी",
             " कोणती बस जाते", " कोणती बस उपलब्ध आहे", " कोणती गाडी जाते", " कोणती बस", " कोणती गाडी",
-            " उपलब्ध आहे", " उपलब्ध आहेत", " जाते", " जातात", " पर्यंत", " ला", " कडे", " स",
-            " to go", " want to reach"
+            " उपलब्ध आहे", " उपलब्ध आहेत", " जाते", " जातात", " पर्यंत", " ला", " कडे",
+            " to go", " want to reach",
+            " ke liye next bus kab hai", " ke liye bus kab hai", " ke liye bus", " ke liye",
+            " direct bus available hai kya", " bus available hai kya", " available hai kya", " direct bus",
+            " kab hai", " kitna lagega", " lagega", " ka"
         ]
 
         changed = True
@@ -1309,12 +1439,16 @@ class ContextEngine:
         """Extracts single destination place token when user specifies destination without origin."""
         norm = text.strip()
 
-        # If contains origin markers (from, वरून, पासून, से, हून, कडून), it's not a pure single destination
-        if re.search(r'(?:from|पा(?:सू|सु)न|वरून|हून|कडून|से)', norm, re.IGNORECASE):
+        # If contains origin markers (from, वरून, पासून, तून, हून, कडून, \bसे\b, \bse\b), it's not a pure single destination
+        if re.search(r'(?:\bfrom\b|पा(?:सू|सु)न|वरून|तून|हून|कडून|\b(?:से|se)\b)', norm, re.IGNORECASE):
             return None
 
         # Marathi patterns:
-        m_mr = re.search(r'(?:आता\s+)?(?:मला\s+)?([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|स)\s*(?:जायचे|जायचं|जायचेय|जायचंय|पोहोचायचे|पोहोचायचं|निघायचे|निघायचं|कसे\s+जावे|जाता\s+येईल|जाऊ)?(?:\s+आहे)?(?:\.|$)', norm, re.IGNORECASE)
+        m_mr = re.search(
+            r'(?:आता\s+)?(?:मला\s+)?(?:ना\s+)?(?:जरा\s+)?([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत)\s*(?:जायचे|जायचं|जायचेय|जायचंय|पोहोचायचे|पोहोचायचं|निघायचे|निघायचं|कसे\s+जावे|जाता\s+येईल|जाऊ|जाण्यासाठी|जाणारी|गाडी|बस|कोणती\s+गाडी|कोणती\s+बस|कधी\s+हाय|कधी\s+आहे|मिळेल\s+का|भेटेल\s+का|आहे\s+का)?(?:\s+आहे)?(?:\.|\?|$)',
+            norm,
+            re.IGNORECASE
+        )
         if m_mr:
             cand = self._clean_token(m_mr.group(1))
             if cand and cand not in ["बस", "तिकीट", "पास", "हॉस्पिटल", "रुग्णालय", "कसे", "कुठे"]:
@@ -1346,8 +1480,8 @@ class ContextEngine:
         """Extracts single origin place token when user specifies origin update without destination."""
         norm = text.strip()
 
-        # Marathi affix patterns: 'मला [Stop] वरून / पासून जायचे आहे' or '[Stop] वरून'
-        m_affix = re.search(r'(?:मला\s+)?([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:वरून|पा(?:सू|सु)न|हून|कडून|से)(?:\s+(?:जायचे|जायचं|निघायचे|निघायचं|प्रवास|सुरू|जाना|travel).*)?$', norm, re.IGNORECASE)
+        # Marathi affix patterns: 'मला [Stop] वरून / पासून / तून जायचे आहे' or '[Stop] वरून'
+        m_affix = re.search(r'(?:मला\s+)?([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:वरून|पा(?:सू|सु)न|तून|हून|कडून|\b(?:से|se)\b)(?:\s+(?:जायचे|जायचं|निघायचे|निघायचं|प्रवास|सुरू|जाना|travel).*)?$', norm, re.IGNORECASE)
         if m_affix:
             cand = self._clean_token(m_affix.group(1))
             if cand and cand not in ["बस", "तिकीट", "पास", "कसे", "कुठे"]:
@@ -1381,6 +1515,24 @@ class ContextEngine:
         norm = text.strip()
         invalid_dest_particles = {"पण", "का", "ना", "तर", "की", "हो", "नाही", "also", "too", "bus", "बस", "गाडी", "रूट", "ते", "तो", "ती"}
 
+        # Pattern 0: Marathi Inverted: "[Dest] ला (जायचंय/जायचे आहे...) [Orig] वरून / पासून / तून / हून / कडून (trailing query)"
+        # e.g., "अहो दादा, मला ना जरा सीबीएसला जायचंय, अंबडवरून कोणती गाडी भेटेल?"
+        m_mr_inv = re.search(
+            r'([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत)\s*(?:जायचंय|जायचे आहे|जायचं आहे|पोहोचायचे आहे|जायचं|जायचे)?[,\s]+([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:वरून|पा(?:सू|सु)न|तून|हून|कडून)',
+            norm,
+            re.IGNORECASE
+        )
+        if m_mr_inv:
+            dest_cand = self._clean_token(m_mr_inv.group(1))
+            orig_cand = self._clean_token(m_mr_inv.group(2))
+            if (
+                dest_cand.lower() not in invalid_dest_particles
+                and len(dest_cand) >= 2
+                and len(orig_cand) >= 2
+                and not orig_cand.lower().startswith("ही बस")
+            ):
+                return orig_cand, dest_cand
+
         # Pattern 1: English inverted: "how can I reach / get to / go to / travel to [Dest] from [Orig]"
         m_inv = re.search(r'(?:how\s+(?:can\s+i|to|do\s+i)?\s*)?(?:reach|get\s+to|go\s+to|travel\s+to)\s+([a-zA-Z\s]+?)\s+from\s+([a-zA-Z\s]+)', norm, re.IGNORECASE)
         if m_inv:
@@ -1397,9 +1549,9 @@ class ContextEngine:
             if dest.lower() not in invalid_dest_particles and len(dest) >= 2 and len(orig) >= 2:
                 return orig, dest
 
-        # Pattern 3: Marathi: "[Orig] वरून / पासून / पासुन / हून / कडून (ते/to/टू) [Dest] (ला / कडे / पर्यंत / स) (trailing query/verb)"
+        # Pattern 3: Marathi: "[Orig] वरून / पासून / तून / हून / कडून (ते/to/टू) [Dest] (ला / कडे / पर्यंत / स) (trailing query/verb)"
         m_mr = re.search(
-            r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:वरून|पा(?:सू|सु)न|हून|कडून)\s+(?:ते\s+|to\s+|टू\s+)?([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|स)?(?:\s+(?:जाण्यासाठी|जायचे|जायचं|जायचेय|जायचंय|जावे|जाणार|साठी|जा|पाहिजे|निघा|पोहोच|कसे|कोणती|कोणत्या|कोणता|बस|गाडी|उपलब्ध|आहे|जाते|का|\?|\.|$).*)?$',
+            r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:वरून|पा(?:सू|सु)न|तून|हून|कडून)\s+(?:ते\s+|to\s+|टू\s+)?([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|स)?(?:\s+(?:जाण्यासाठी|जायचे|जायचं|जायचेय|जायचंय|जावे|जाणार|जाणारी|जाणाऱ्या|साठी|जा|पाहिजे|निघा|पोहोच|कसे|कोणती|कोणत्या|कोणता|बस|गाडी|उपलब्ध|आहे|जाते|का|\?|\.|$).*)?$',
             norm,
             re.IGNORECASE
         )
@@ -1416,7 +1568,11 @@ class ContextEngine:
                 return orig, dest
 
         # Pattern 4: Marathi/Hindi: "[Orig] ते/to/टू [Dest]"
-        m_te = re.search(r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s+(?:ते|to|टू)\s+([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|स)?(?:\s+(?:जाण्यासाठी|जायचे|जायचं|जायचेय|जायचंय|जावे|जाणार|साठी|पाहिजे|बस|गाडी|उपलब्ध|आहे|जाते|\?|\.|$).*)?$', norm, re.IGNORECASE)
+        m_te = re.search(
+            r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s+(?:ते|to|टू)\s+([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|स)?(?:\s+(?:जाण्यासाठी|जायचे|जायचं|जायचेय|जायचंय|जावे|जाणार|साठी|पाहिजे|बस|गाडी|उपलब्ध|आहे|जाते|direct|available|hai|kya|\?|\.|$).*)?$',
+            norm,
+            re.IGNORECASE
+        )
         if m_te:
             orig = self._clean_token(m_te.group(1))
             dest = self._clean_token(m_te.group(2))
@@ -1424,7 +1580,18 @@ class ContextEngine:
                 return orig, dest
 
         # Pattern 5: Hindi: "[Orig] से [Dest] तक / को / के लिए"
-        m_hi = re.search(r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s+से\s+([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:तक|को|के लिए|जाना|\.|$)', norm, re.IGNORECASE)
+        m_hi = re.search(
+            r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s+(?:से|se)\s+([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:तक|को|के\s*लिए|का|ke\s*liye|tak|ko|ka)?(?:\s+(?:next|bus|गाडी|जाना|किराया|kiraya|kitna|kab|कधी|किती|time|वेळ|hai|lagega).*)?[\s\?\.!]*$',
+            norm,
+            re.IGNORECASE
+        )
+        if m_hi:
+            orig = self._clean_token(m_hi.group(1))
+            dest = self._clean_token(m_hi.group(2))
+            if dest.lower() not in invalid_dest_particles and len(dest) >= 2 and len(orig) >= 2:
+                return orig, dest
+
+        return None
         if m_hi:
             orig = self._clean_token(m_hi.group(1))
             dest = self._clean_token(m_hi.group(2))
