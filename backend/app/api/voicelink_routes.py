@@ -49,10 +49,14 @@ router = APIRouter(prefix="/api/telephony/exotel", tags=["VoiceLink Telephony"])
 
 def wav_to_pcma_chunks(wav_bytes: bytes, chunk_size: int = 320) -> List[bytes]:
     """Converts WAV bytes to 8kHz G.711 A-law PCMA chunks (320 bytes = 40ms)."""
-    pcm, srate = wav_to_pcm(wav_bytes)
-    pcm8k = resample_16k_to_8k(pcm) if srate == 16000 else pcm
-    pcma = linear_to_alaw(pcm8k)
-    return chunk_pcma(pcma, chunk_size)
+    try:
+        pcm, srate = wav_to_pcm(wav_bytes)
+        pcm8k = resample_16k_to_8k(pcm) if srate == 16000 else pcm
+        pcma = linear_to_alaw(pcm8k)
+        return chunk_pcma(pcma, chunk_size)
+    except Exception as e:
+        logger.warning(f"[VoiceLinkWS] Error converting wav to pcma chunks: {e}")
+        return []
 
 
 async def stream_pcma_chunks_with_jitter_buffer(
