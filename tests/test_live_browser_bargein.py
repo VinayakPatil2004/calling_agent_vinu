@@ -17,6 +17,8 @@ import wave
 import pytest
 import websockets
 
+pytestmark = pytest.mark.live
+
 CHROME_PATH = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 CDP_PORT = 9336
 TEMP_PROFILE = r"C:\Users\wakad\AppData\Local\Temp\chrome_bargein_suite"

@@ -14,6 +14,7 @@ import base64
 import json
 import logging
 from typing import Dict, Any, List
+import pytest
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -26,6 +27,8 @@ from backend.app.services.language_detector import language_detector
 from backend.app.orchestrator.conversation_manager import conversation_manager
 from fastapi.testclient import TestClient
 from backend.app.main import app
+
+pytestmark = pytest.mark.live
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("citylinc.matrix_test")
