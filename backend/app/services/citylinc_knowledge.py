@@ -26,7 +26,7 @@ DEVANAGARI_DIGITS = {
 
 # Common place name aliases mapping Marathi / Hindi / English colloquial terms to normalized search tokens
 LOCATION_ALIASES: Dict[str, List[str]] = {
-    "cbs": ["cbs", "सीबीएस", "सी.बी.एस.", "central bus stand", "मध्यवर्ती बस स्थानक", "mela bus stand", "मेला"],
+    "cbs": ["cbs", "सीबीएस", "सी.बी.एस.", "central bus stand", "मध्यवर्ती बस स्थानक", "mela bus stand", "मेला", "मेळा", "मेळा स्टँड", "मेळा बस स्थानक", "mela stand"],
     "trimbak": ["trimbak", "trimbakeshwar", "त्र्यंबक", "त्र्यंबकेश्वर", "त्र्यंबकेश्वरला"],
     "gangapur": ["gangapur", "गंगापूर", "गंगापूर गाव", "gangapur gaon"],
     "pathardi": ["pathardi", "पाथर्डी", "पाथर्डी गाव", "pathardi gaon", "pathardi phata"],
