@@ -186,9 +186,9 @@ class InboundAudioReceiver:
         track: MediaStreamTrack,
         on_speech_started: Optional[Callable[[], None]] = None,
         on_utterance_complete: Optional[Callable[[bytes], asyncio.Future]] = None,
-        speech_energy_threshold: float = 450.0,
+        speech_energy_threshold: float = 480.0,
         silence_duration_ms: int = 400,
-        min_speech_duration_ms: int = 150,
+        min_speech_duration_ms: int = 260,
         max_utterance_seconds: float = 12.0
     ):
         self.track = track
@@ -303,14 +303,21 @@ class InboundAudioReceiver:
                     self._speech_frame_count = 0
                     self._silence_frame_count = 0
 
-                    # Convert to WAV and trigger callback
-                    wav_bytes = create_wav_bytes(completed_pcm)
+                    # Convert to WAV and trigger callback only if speech exceeds minimum duration
+                    # and overall energy confirms it is not faint ambient noise
                     if self.on_utterance_complete and len(completed_pcm) >= 640 * self.min_speech_frames:
-                        try:
-                            res = self.on_utterance_complete(wav_bytes)
-                            if asyncio.iscoroutine(res):
-                                await res
-                        except Exception as ex:
-                            logger.error(f"Error in on_utterance_complete callback: {ex}")
+                        avg_rms = calculate_pcm16_rms(completed_pcm)
+                        if avg_rms >= self.speech_energy_threshold * 0.70:
+                            wav_bytes = create_wav_bytes(completed_pcm)
+                            try:
+                                res = self.on_utterance_complete(wav_bytes)
+                                if asyncio.iscoroutine(res):
+                                    await res
+                            except Exception as ex:
+                                logger.error(f"Error in on_utterance_complete callback: {ex}")
+                        else:
+                            logger.info(f"WebRTC VAD: Discarded low-energy background noise (avg RMS: {avg_rms:.1f} < {self.speech_energy_threshold * 0.70:.1f})")
+                    else:
+                        logger.info(f"WebRTC VAD: Discarded transient noise burst (frames: {len(completed_pcm)//640} < {self.min_speech_frames})")
             else:
                 self._speech_frame_count = 0

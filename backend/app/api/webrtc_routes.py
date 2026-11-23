@@ -4,6 +4,7 @@ Implements WHEP gathered SDP exchange, RTCDataChannel for map/transcript,
 instant barge-in queue purging, and multi-worker session integration.
 """
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -243,9 +244,24 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         try:
             tts_res = await tts_client.synthesize(
                 text=response_text,
-                language_code=session.current_language
+                language_code=session.current_language,
+                include_raw_bytes=True
             )
             audio_bytes = tts_res.get("audio_bytes")
+            if not audio_bytes and tts_res.get("audio_base64"):
+                try:
+                    audio_bytes = base64.b64decode(tts_res["audio_base64"])
+                except Exception:
+                    pass
+
+            is_tts_cached = tts_res.get("cached", False)
+            if is_tts_cached:
+                logger.info(f"⚡ [WebRTC] Dynamic TTS cache hit for turn {curr_turn} (0ms, 0 credits used).")
+                _send_dc_message({
+                    "type": "tts_cache_hit",
+                    "saved_characters": len(response_text)
+                })
+
             if audio_bytes:
                 await outbound_audio_track.enqueue_audio_bytes(
                     audio_bytes=audio_bytes,
@@ -332,8 +348,9 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 track=track,
                 on_speech_started=on_speech_started,
                 on_utterance_complete=on_utterance_complete,
-                speech_energy_threshold=450.0,
-                silence_duration_ms=400
+                speech_energy_threshold=480.0,
+                silence_duration_ms=400,
+                min_speech_duration_ms=260
             )
             connection_meta["inbound_receiver"] = receiver
             receiver.start()

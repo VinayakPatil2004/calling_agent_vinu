@@ -475,7 +475,8 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                         "audio": audio_output,
                         "format": out_format,
                         "turn_id": current_turn,
-                        "language": detected_lang
+                        "language": detected_lang,
+                        "tts_cached": tts_result.get("cached", False)
                     })
 
                 except Exception as e:

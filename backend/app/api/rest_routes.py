@@ -12,6 +12,7 @@ from backend.app.services.citylinc_knowledge import knowledge_service
 from backend.app.services.language_detector import language_detector
 from backend.app.orchestrator.conversation_manager import conversation_manager
 from backend.app.services.circuit_breaker import sarvam_circuit_breaker
+from backend.app.services.dynamic_tts_cache import dynamic_tts_cache
 
 router = APIRouter(prefix="/api", tags=["API"])
 
@@ -28,6 +29,7 @@ class StatusResponse(BaseModel):
     sarvam_quota_exhausted: bool = False
     circuit_breaker_state: str = "CLOSED"
     circuit_breaker_reason: str = "Normal"
+    tts_cache_stats: Optional[Dict[str, Any]] = None
 
 class ChatRequest(BaseModel):
     session_id: Optional[str] = None
@@ -57,8 +59,15 @@ async def get_status():
         loaded_pass_categories=len(knowledge_service.bus_passes),
         sarvam_quota_exhausted=quota_info["is_quota_exhausted"],
         circuit_breaker_state=quota_info["state"],
-        circuit_breaker_reason=quota_info["last_error"] or "Normal"
+        circuit_breaker_reason=quota_info["last_error"] or "Normal",
+        tts_cache_stats=dynamic_tts_cache.get_stats()
     )
+
+
+@router.get("/tts-cache/stats")
+async def get_tts_cache_stats():
+    """Returns real-time Dynamic TTS Cache metrics and cost savings."""
+    return dynamic_tts_cache.get_stats()
 
 
 @router.get("/credits/status")

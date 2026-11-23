@@ -16,6 +16,7 @@ from backend.app.core.config import settings
 from backend.app.core.exceptions import SarvamAPIError
 from backend.app.services.circuit_breaker import sarvam_circuit_breaker
 from backend.app.services.audio_cache import audio_cache, SYSTEM_CHIME_FALLBACK
+from backend.app.services.dynamic_tts_cache import dynamic_tts_cache
 
 logger = logging.getLogger("citylinc.sarvam.tts")
 
@@ -60,10 +61,11 @@ class SarvamTTSClient:
         pace: float = 1.0,
         model: Optional[str] = None,
         output_audio_codec: str = "mp3",
-        raise_on_error: bool = False
+        raise_on_error: bool = False,
+        include_raw_bytes: bool = False
     ) -> Dict[str, Any]:
         """
-        Synthesizes speech from text using Sarvam Bulbul v3.
+        Synthesizes speech from text using Sarvam Bulbul v3 with Dynamic Persistent Caching.
         If Sarvam is down, quota exhausted (402), or circuit is OPEN,
         gracefully returns pre-rendered audio from audio_cache without crashing.
         """
@@ -88,25 +90,41 @@ class SarvamTTSClient:
         target_model = model or self.model
         target_speaker = speaker or settings.SPEAKER_MAP.get(language_code, settings.SARVAM_TTS_SPEAKER)
 
+        # 0. Check Dynamic Persistent TTS Cache (0ms latency, 0 credit usage)
+        cached_result = dynamic_tts_cache.get(
+            text=clean_text,
+            language_code=language_code,
+            speaker=target_speaker,
+            pace=pace,
+            model=target_model,
+            codec=output_audio_codec,
+            include_raw_bytes=include_raw_bytes
+        )
+        if cached_result:
+            return cached_result
+
         # 1. Fallback to simulation tone if API key is not configured
         if not self.api_key or len(self.api_key) < 5:
             logger.warning("SARVAM_API_KEY is not configured in backend/.env. Returning cached audio asset.")
             matched_key = audio_cache.match_text_to_key(clean_text)
-            _, b64_audio = audio_cache.get_wav_audio(matched_key)
-            return {
+            wav_bytes, b64_audio = audio_cache.get_wav_audio(matched_key)
+            sim_res = {
                 "audio_base64": b64_audio,
                 "format": "audio/wav",
                 "language_code": language_code,
                 "is_simulation": True,
                 "matched_cache_key": matched_key
             }
+            if include_raw_bytes:
+                sim_res["audio_bytes"] = wav_bytes
+            return sim_res
 
         # 2. Check Circuit Breaker
         if not sarvam_circuit_breaker.can_execute():
             logger.warning(f"Sarvam Circuit Breaker is OPEN. Bypassing external call for '{clean_text[:30]}...'")
             matched_key = audio_cache.match_text_to_key(clean_text)
-            _, b64_audio = audio_cache.get_wav_audio(matched_key)
-            return {
+            wav_bytes, b64_audio = audio_cache.get_wav_audio(matched_key)
+            circuit_res = {
                 "audio_base64": b64_audio,
                 "format": "audio/wav",
                 "language_code": language_code,
@@ -114,6 +132,9 @@ class SarvamTTSClient:
                 "circuit_open": True,
                 "matched_cache_key": matched_key
             }
+            if include_raw_bytes:
+                circuit_res["audio_bytes"] = wav_bytes
+            return circuit_res
 
         headers = {
             "api-subscription-key": self.api_key,
@@ -144,12 +165,35 @@ class SarvamTTSClient:
                     audios = res_json.get("audios", [])
                     if audios and audios[0]:
                         sarvam_circuit_breaker.record_success()
-                        return {
-                            "audio_base64": audios[0],
+                        b64_str = audios[0]
+                        raw_bytes = None
+                        try:
+                            raw_bytes = base64.b64decode(b64_str)
+                        except Exception:
+                            pass
+
+                        # Store in dynamic cache for future instant zero-credit retrieval
+                        dynamic_tts_cache.put(
+                            text=clean_text,
+                            language_code=language_code,
+                            speaker=target_speaker,
+                            pace=pace,
+                            model=target_model,
+                            codec=output_audio_codec,
+                            audio_base64=b64_str,
+                            audio_bytes=raw_bytes
+                        )
+
+                        api_res = {
+                            "audio_base64": b64_str,
                             "format": f"audio/{output_audio_codec}",
                             "language_code": language_code,
-                            "request_id": res_json.get("request_id")
+                            "request_id": res_json.get("request_id"),
+                            "cached": False
                         }
+                        if include_raw_bytes:
+                            api_res["audio_bytes"] = raw_bytes
+                        return api_res
 
                 # Non-200 Response
                 err_msg = f"Sarvam TTS returned status {response.status_code}: {response.text[:120]}"
@@ -161,8 +205,8 @@ class SarvamTTSClient:
 
                 # Safe Fallback
                 matched_key = audio_cache.match_text_to_key(clean_text)
-                _, b64_audio = audio_cache.get_wav_audio(matched_key)
-                return {
+                wav_bytes, b64_audio = audio_cache.get_wav_audio(matched_key)
+                fallback_res = {
                     "audio_base64": b64_audio,
                     "format": "audio/wav",
                     "language_code": language_code,
@@ -170,6 +214,9 @@ class SarvamTTSClient:
                     "status_code": response.status_code,
                     "matched_cache_key": matched_key
                 }
+                if include_raw_bytes:
+                    fallback_res["audio_bytes"] = wav_bytes
+                return fallback_res
 
         except Exception as e:
             logger.error(f"Network error or timeout calling Sarvam TTS: {e}")
@@ -179,8 +226,8 @@ class SarvamTTSClient:
                 raise SarvamAPIError(f"Network connection error to Sarvam TTS: {e}")
 
             matched_key = audio_cache.match_text_to_key(clean_text)
-            _, b64_audio = audio_cache.get_wav_audio(matched_key)
-            return {
+            wav_bytes, b64_audio = audio_cache.get_wav_audio(matched_key)
+            err_res = {
                 "audio_base64": b64_audio,
                 "format": "audio/wav",
                 "language_code": language_code,
@@ -188,6 +235,9 @@ class SarvamTTSClient:
                 "error": str(e),
                 "matched_cache_key": matched_key
             }
+            if include_raw_bytes:
+                err_res["audio_bytes"] = wav_bytes
+            return err_res
 
 
 # Global singleton

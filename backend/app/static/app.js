@@ -79,6 +79,8 @@ const elements = {
   apiKeyIndicator: document.getElementById('api-key-indicator'),
   audioPlayer: document.getElementById('tts-audio-player'),
   creditBadge: document.getElementById('credit-badge'),
+  cacheBadge: document.getElementById('cache-badge'),
+  ttsCachePill: document.getElementById('tts-cache-pill'),
   quotaAlertBanner: document.getElementById('quota-alert-banner'),
   quotaAlertText: document.getElementById('quota-alert-text'),
   btnDismissQuotaAlert: document.getElementById('btn-dismiss-quota-alert'),
@@ -254,12 +256,43 @@ function updateApiKeyBadge(isActive) {
   updateCreditHealth({ sarvam_key_configured: isActive, sarvam_quota_exhausted: false });
 }
 
+function updateTTSCacheStats(stats) {
+  if (!stats) return;
+  const hits = stats.hits || 0;
+  const ratio = stats.hit_ratio_percent || 0;
+  const savedCalls = stats.saved_api_calls || 0;
+  const savedChars = stats.saved_characters || 0;
+
+  if (elements.cacheBadge) {
+    elements.cacheBadge.textContent = `⚡ Cache: ${hits} Hits`;
+    elements.cacheBadge.title = `Saved ${savedCalls} API calls (${savedChars} characters, ~${ratio}% hit rate)`;
+    if (hits > 0) {
+      elements.cacheBadge.className = 'badge badge-online';
+    } else {
+      elements.cacheBadge.className = 'badge badge-neutral';
+    }
+  }
+
+  if (elements.ttsCachePill) {
+    elements.ttsCachePill.textContent = `⚡ ${hits} Hits (${ratio}% saved)`;
+    if (hits > 0) {
+      elements.ttsCachePill.className = 'pill pill-success';
+      elements.ttsCachePill.title = `${savedChars} chars saved, ~₹${stats.estimated_savings_inr} est. savings`;
+    } else {
+      elements.ttsCachePill.className = 'pill pill-info';
+    }
+  }
+}
+
 async function checkApiStatus() {
   try {
     const res = await fetch('/api/status?_t=' + Date.now(), { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     updateCreditHealth(data);
+    if (data.tts_cache_stats) {
+      updateTTSCacheStats(data.tts_cache_stats);
+    }
   } catch (e) {
     console.warn('API status check error:', e);
     if (elements.apiKeyIndicator) {
@@ -488,7 +521,16 @@ function handleServerMessage(data) {
       appendTranscriptBubble(data.role, data.text, data.language);
       break;
 
+    case 'tts_cache_hit':
+      console.log('⚡ Dynamic TTS Cache Hit! Zero credits burned:', data);
+      checkApiStatus();
+      break;
+
     case 'audio':
+      if (data.tts_cached) {
+        console.log('⚡ Dynamic TTS Cache Hit for audio!');
+        checkApiStatus();
+      }
       playAgentAudio(data.audio, data.format, data.turn_id);
       break;
 
