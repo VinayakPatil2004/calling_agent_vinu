@@ -11,6 +11,7 @@ from backend.app.integrations.llm.client import llm_client
 from backend.app.services.citylinc_knowledge import knowledge_service
 from backend.app.services.language_detector import language_detector
 from backend.app.orchestrator.conversation_manager import conversation_manager
+from backend.app.services.circuit_breaker import sarvam_circuit_breaker
 
 router = APIRouter(prefix="/api", tags=["API"])
 
@@ -24,6 +25,9 @@ class StatusResponse(BaseModel):
     loaded_timetables: int
     loaded_routes: int
     loaded_pass_categories: int
+    sarvam_quota_exhausted: bool = False
+    circuit_breaker_state: str = "CLOSED"
+    circuit_breaker_reason: str = "Normal"
 
 class ChatRequest(BaseModel):
     session_id: Optional[str] = None
@@ -40,6 +44,7 @@ class TTSRequest(BaseModel):
 @router.get("/status", response_model=StatusResponse)
 async def get_status():
     """Returns application status, loaded transit data, and API key availability."""
+    quota_info = sarvam_circuit_breaker.get_quota_status()
     return StatusResponse(
         project=settings.PROJECT_NAME,
         version=settings.VERSION,
@@ -49,8 +54,43 @@ async def get_status():
         supported_languages=settings.SUPPORTED_LANGUAGES,
         loaded_timetables=len(knowledge_service.timetables),
         loaded_routes=len(knowledge_service.routes_by_id),
-        loaded_pass_categories=len(knowledge_service.bus_passes)
+        loaded_pass_categories=len(knowledge_service.bus_passes),
+        sarvam_quota_exhausted=quota_info["is_quota_exhausted"],
+        circuit_breaker_state=quota_info["state"],
+        circuit_breaker_reason=quota_info["last_error"] or "Normal"
     )
+
+
+@router.get("/credits/status")
+async def get_credits_status():
+    """Returns detailed quota and credit health status for STT & TTS."""
+    quota_info = sarvam_circuit_breaker.get_quota_status()
+    is_exhausted = quota_info["is_quota_exhausted"]
+    has_key = settings.has_sarvam_key
+
+    if not has_key:
+        display_status = "no_key"
+        user_message = "SARVAM_API_KEY कॉन्फिगर केलेली नाही (स्थानिक चाचणी मोड चालू आहे)."
+    elif is_exhausted:
+        display_status = "exhausted"
+        user_message = "Sarvam STT/TTS क्रेडिट संपले आहे (HTTP 402 Quota Exhausted)! स्थानिक सेमेंटिक व प्री-कॅश्ड फॉलबॅक सक्रिय आहे."
+    elif quota_info["state"] == "OPEN":
+        display_status = "error"
+        user_message = f"Sarvam सर्व्हिस तात्पुरती डाऊन आहे ({quota_info['last_error']}). फॉलबॅक सक्रिय आहे."
+    else:
+        display_status = "active"
+        user_message = "Sarvam Saaras v4 STT आणि Bulbul v3 TTS क्रेडिट्स सक्रिय व सुरक्षित आहेत."
+
+    return {
+        "provider": "sarvam",
+        "status": display_status,
+        "quota_exhausted": is_exhausted,
+        "key_configured": has_key,
+        "circuit_state": quota_info["state"],
+        "stt_model": settings.SARVAM_STT_MODEL,
+        "tts_model": settings.SARVAM_TTS_MODEL,
+        "message": user_message
+    }
 
 
 @router.post("/stt/transcribe")

@@ -31,10 +31,18 @@
         <button id="tab-map" class="view-tab" data-view="map">🗺️ Nashik Map</button>
       </nav>
       <div class="header-badges">
+        <div id="credit-badge" class="badge badge-online" title="Sarvam STT/TTS Credit Status">Credits: Active</div>
         <div id="ws-badge" class="badge badge-offline">Connecting...</div>
         <div id="mic-badge" class="badge badge-neutral">Mic: Off</div>
       </div>
     </header>
+
+    <!-- Real-time Quota Exhaustion Alert Banner -->
+    <div id="quota-alert-banner" class="quota-alert-banner" style="display: none;">
+      <span class="quota-alert-icon">⚠️</span>
+      <span id="quota-alert-text">Sarvam AI चे STT/TTS क्रेडिट संपले आहे (Quota Exhausted)! सिस्टीम सध्या स्थानिक सेमेंटिक व प्री-कॅश्ड ऑडिओ फॉलबॅकवर सुरक्षितपणे चालू आहे.</span>
+      <button id="btn-dismiss-quota-alert" class="btn-subtle" style="color: #fff; margin-left: auto; cursor: pointer;">बंद करा</button>
+    </div>
 
     <!-- Main Workspace -->
     <main class="main-content">
@@ -124,8 +132,8 @@
             <span id="api-key-indicator" class="pill pill-warning">Checking...</span>
           </div>
           <div class="diag-grid">
-            <div><strong>STT:</strong> Sarvam <span class="badge-text">Saaras v4</span></div>
-            <div><strong>TTS:</strong> Sarvam <span class="badge-text">Bulbul v3</span></div>
+            <div><strong>STT:</strong> Sarvam <span class="badge-text">Saaras v4</span> <span id="stt-quota-pill" class="pill pill-success" style="font-size:0.7rem; padding: 2px 6px; margin-left: 4px;">OK</span></div>
+            <div><strong>TTS:</strong> Sarvam <span class="badge-text">Bulbul v3</span> <span id="tts-quota-pill" class="pill pill-success" style="font-size:0.7rem; padding: 2px 6px; margin-left: 4px;">OK</span></div>
             <div><strong>Knowledge:</strong> 315 Routes (3,547 Trips)</div>
             <div><strong>Audio:</strong> Real-time Stream</div>
           </div>

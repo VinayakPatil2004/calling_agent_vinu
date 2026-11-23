@@ -78,6 +78,12 @@ const elements = {
   btnClearChat: document.getElementById('btn-clear-chat'),
   apiKeyIndicator: document.getElementById('api-key-indicator'),
   audioPlayer: document.getElementById('tts-audio-player'),
+  creditBadge: document.getElementById('credit-badge'),
+  quotaAlertBanner: document.getElementById('quota-alert-banner'),
+  quotaAlertText: document.getElementById('quota-alert-text'),
+  btnDismissQuotaAlert: document.getElementById('btn-dismiss-quota-alert'),
+  sttQuotaPill: document.getElementById('stt-quota-pill'),
+  ttsQuotaPill: document.getElementById('tts-quota-pill'),
   // Diagnostics Elements
   micStagePill: document.getElementById('mic-stage-pill'),
   micTrackName: document.getElementById('mic-track-name'),
@@ -144,6 +150,15 @@ function setupEventListeners() {
     sendControlMessage({ type: 'reset' });
   });
 
+  // Dismiss Quota Alert Banner
+  if (elements.btnDismissQuotaAlert) {
+    elements.btnDismissQuotaAlert.addEventListener('click', () => {
+      if (elements.quotaAlertBanner) {
+        elements.quotaAlertBanner.style.display = 'none';
+      }
+    });
+  }
+
   // Quick prompt chips
   document.querySelectorAll('.prompt-chip').forEach(chip => {
     chip.addEventListener('click', () => {
@@ -181,16 +196,62 @@ function clearMicError() {
   }
 }
 
-function updateApiKeyBadge(isActive) {
-  if (isActive) {
-    elements.apiKeyIndicator.textContent = 'Sarvam API Active';
-    elements.apiKeyIndicator.className = 'pill pill-success';
-    elements.apiKeyIndicator.title = 'Sarvam Saaras v4 STT & Bulbul v3 TTS active.';
+function updateCreditHealth(data) {
+  const isKeyConfigured = data.sarvam_key_configured;
+  const isQuotaExhausted = data.sarvam_quota_exhausted || false;
+  const circuitState = data.circuit_breaker_state || 'CLOSED';
+
+  if (!isKeyConfigured) {
+    if (elements.creditBadge) {
+      elements.creditBadge.textContent = 'Credits: No Key (Test)';
+      elements.creditBadge.className = 'badge badge-neutral';
+    }
+    if (elements.apiKeyIndicator) {
+      elements.apiKeyIndicator.textContent = 'Test Mode (Local)';
+      elements.apiKeyIndicator.className = 'pill pill-warning';
+    }
+    if (elements.sttQuotaPill) { elements.sttQuotaPill.textContent = 'Local'; elements.sttQuotaPill.className = 'pill pill-warning'; }
+    if (elements.ttsQuotaPill) { elements.ttsQuotaPill.textContent = 'Cached'; elements.ttsQuotaPill.className = 'pill pill-warning'; }
+  } else if (isQuotaExhausted || circuitState === 'OPEN') {
+    // Quota Exhaustion Alert (HTTP 402 or Tripped Circuit)
+    if (elements.creditBadge) {
+      elements.creditBadge.textContent = '🔴 Credits: Exhausted (402)';
+      elements.creditBadge.className = 'badge badge-offline';
+      elements.creditBadge.title = 'Sarvam STT/TTS Quota Exhausted! Running on fallback.';
+    }
+    if (elements.apiKeyIndicator) {
+      elements.apiKeyIndicator.textContent = 'Credits Exhausted (402)';
+      elements.apiKeyIndicator.className = 'pill pill-danger';
+    }
+    if (elements.sttQuotaPill) { elements.sttQuotaPill.textContent = 'Exhausted (402)'; elements.sttQuotaPill.className = 'pill pill-danger'; }
+    if (elements.ttsQuotaPill) { elements.ttsQuotaPill.textContent = 'Exhausted (402)'; elements.ttsQuotaPill.className = 'pill pill-danger'; }
+
+    // Show prominent banner
+    if (elements.quotaAlertBanner) {
+      elements.quotaAlertBanner.style.display = 'flex';
+    }
   } else {
-    elements.apiKeyIndicator.textContent = 'Test Mode (No Key)';
-    elements.apiKeyIndicator.className = 'pill pill-warning';
-    elements.apiKeyIndicator.title = 'Add SARVAM_API_KEY in backend/.env for live cloud voice synthesis.';
+    // Normal Active Credits
+    if (elements.creditBadge) {
+      elements.creditBadge.textContent = '🟢 Credits: Active';
+      elements.creditBadge.className = 'badge badge-online';
+      elements.creditBadge.title = 'Sarvam Saaras v4 STT & Bulbul v3 TTS credits are active and operational.';
+    }
+    if (elements.apiKeyIndicator) {
+      elements.apiKeyIndicator.textContent = 'Sarvam API Active';
+      elements.apiKeyIndicator.className = 'pill pill-success';
+    }
+    if (elements.sttQuotaPill) { elements.sttQuotaPill.textContent = 'Active'; elements.sttQuotaPill.className = 'pill pill-success'; }
+    if (elements.ttsQuotaPill) { elements.ttsQuotaPill.textContent = 'Active'; elements.ttsQuotaPill.className = 'pill pill-success'; }
+
+    if (elements.quotaAlertBanner) {
+      elements.quotaAlertBanner.style.display = 'none';
+    }
   }
+}
+
+function updateApiKeyBadge(isActive) {
+  updateCreditHealth({ sarvam_key_configured: isActive, sarvam_quota_exhausted: false });
 }
 
 async function checkApiStatus() {
@@ -198,11 +259,13 @@ async function checkApiStatus() {
     const res = await fetch('/api/status?_t=' + Date.now(), { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    updateApiKeyBadge(data.sarvam_key_configured);
+    updateCreditHealth(data);
   } catch (e) {
     console.warn('API status check error:', e);
-    elements.apiKeyIndicator.textContent = 'Offline';
-    elements.apiKeyIndicator.className = 'pill pill-warning';
+    if (elements.apiKeyIndicator) {
+      elements.apiKeyIndicator.textContent = 'Offline';
+      elements.apiKeyIndicator.className = 'pill pill-warning';
+    }
   }
 }
 
@@ -406,6 +469,15 @@ function handleServerMessage(data) {
       if (data.has_sarvam_key !== undefined) {
         updateApiKeyBadge(data.has_sarvam_key);
       }
+      break;
+
+    case 'quota_alert':
+      console.warn('Real-time quota alert received:', data);
+      updateCreditHealth({
+        sarvam_key_configured: true,
+        sarvam_quota_exhausted: true,
+        circuit_breaker_state: 'OPEN'
+      });
       break;
 
     case 'status':

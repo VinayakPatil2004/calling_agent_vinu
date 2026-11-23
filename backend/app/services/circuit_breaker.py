@@ -35,6 +35,9 @@ class CircuitBreaker:
         self.failure_count: int = 0
         self.last_failure_time: float = 0.0
         self.last_state_change: float = time.time()
+        self.is_quota_exhausted: bool = False
+        self.last_status_code: Optional[int] = None
+        self.last_error_message: str = ""
 
     def can_execute(self) -> bool:
         """
@@ -69,6 +72,9 @@ class CircuitBreaker:
         self.state = CircuitState.CLOSED
         self.failure_count = 0
         self.last_state_change = time.time()
+        self.is_quota_exhausted = False
+        self.last_status_code = None
+        self.last_error_message = ""
 
     def record_failure(self, status_code: Optional[int] = None, error_message: str = "") -> None:
         """
@@ -79,9 +85,16 @@ class CircuitBreaker:
         now = time.time()
         self.failure_count += 1
         self.last_failure_time = now
+        self.last_status_code = status_code
+        self.last_error_message = error_message or f"HTTP {status_code}"
 
-        # Quota exhaustion (402) trips instantly on 1st occurrence
-        instant_trip = status_code in (402, 429, 503)
+        # Quota exhaustion (402) trips instantly on 1st occurrence and sets quota flag
+        if status_code in (402, 429):
+            if status_code == 402:
+                self.is_quota_exhausted = True
+            instant_trip = True
+        else:
+            instant_trip = status_code in (503,)
 
         if instant_trip or self.failure_count >= self.failure_threshold:
             prev_state = self.state
@@ -89,7 +102,8 @@ class CircuitBreaker:
             self.last_state_change = now
             logger.warning(
                 f"[{self.name}] Circuit breaker TRIPPED to OPEN! "
-                f"(Reason: status={status_code}, failures={self.failure_count}/{self.failure_threshold}, "
+                f"(Reason: status={status_code}, quota_exhausted={self.is_quota_exhausted}, "
+                f"failures={self.failure_count}/{self.failure_threshold}, "
                 f"err='{error_message}'). Fallback active for {self.recovery_timeout}s."
             )
 
@@ -99,6 +113,20 @@ class CircuitBreaker:
         self.failure_count = 0
         self.last_failure_time = 0.0
         self.last_state_change = time.time()
+        self.is_quota_exhausted = False
+        self.last_status_code = None
+        self.last_error_message = ""
+
+    def get_quota_status(self) -> dict:
+        """Returns quota & health dictionary for diagnostics and UI."""
+        return {
+            "name": self.name,
+            "state": self.state.value,
+            "is_quota_exhausted": self.is_quota_exhausted,
+            "last_status_code": self.last_status_code,
+            "last_error": self.last_error_message,
+            "can_execute": self.can_execute()
+        }
 
 
 # Global circuit breakers for external integrations

@@ -64,6 +64,37 @@ def test_circuit_breaker_instant_quota_trip():
     cb.record_failure(status_code=402, error_message="Insufficient Quota")
     assert cb.state == CircuitState.OPEN
     assert cb.can_execute() is False
+    assert cb.is_quota_exhausted is True
+    assert cb.get_quota_status()["is_quota_exhausted"] is True
+
+
+def test_credits_status_endpoint():
+    """Verify /api/credits/status and /api/status report quota exhaustion properly."""
+    test_client = TestClient(app)
+    sarvam_circuit_breaker.reset()
+
+    # 1. Normal state
+    resp = test_client.get("/api/credits/status")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["provider"] == "sarvam"
+    assert data["quota_exhausted"] is False
+
+    # 2. Simulate HTTP 402 Quota Exhaustion
+    sarvam_circuit_breaker.record_failure(status_code=402, error_message="Payment Required")
+    resp402 = test_client.get("/api/credits/status")
+    assert resp402.status_code == 200
+    data402 = resp402.json()
+    assert data402["quota_exhausted"] is True
+    assert data402["status"] == "exhausted"
+
+    status_resp = test_client.get("/api/status")
+    assert status_resp.status_code == 200
+    assert status_resp.json()["sarvam_quota_exhausted"] is True
+
+    # 3. Reset
+    sarvam_circuit_breaker.reset()
+    assert sarvam_circuit_breaker.is_quota_exhausted is False
 
 
 # ==============================================================================
