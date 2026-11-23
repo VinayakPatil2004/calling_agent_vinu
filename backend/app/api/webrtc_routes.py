@@ -23,6 +23,7 @@ from backend.app.services.conversation_context import context_engine
 from backend.app.services.transit_tools import clean_text_for_voice
 from backend.app.services.session_store import UnifiedSession, session_store
 from backend.app.services.call_restriction_service import WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR
+from backend.app.services.live_debug_recorder import live_inspector
 from backend.app.database.call_storage import call_storage
 
 logger = logging.getLogger("citylinc.webrtc.router")
@@ -165,7 +166,11 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 logger.debug(f"DataChannel message parse error: {ex}")
 
     # Helper function for unified processing of voice transcripts and text queries
-    async def _process_query_and_reply(query_text: str):
+    async def _process_query_and_reply(
+        query_text: str,
+        user_audio_bytes: Optional[bytes] = None,
+        stt_latency_ms: float = 0.0
+    ):
         if not query_text:
             _send_dc_message({"type": "status", "status": "listening"})
             return
@@ -185,6 +190,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
             "status": "thinking",
             "stage": "nlu"
         })
+        nlu_start = time.perf_counter()
         ctx_response = context_engine.process_turn(session.session_id, query_text)
         response_text = ctx_response.get("text", "")
         map_action = ctx_response.get("map_action")
@@ -210,6 +216,8 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         if not response_text:
             response_text = "मला समजले नाही. कृपया पुन्हा सांगा."
 
+        nlu_latency_ms = (time.perf_counter() - nlu_start) * 1000
+
         session.add_assistant_message(response_text, curr_turn)
         _send_dc_message({
             "type": "transcript",
@@ -230,6 +238,8 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
             "status": "speaking"
         })
 
+        tts_start = time.perf_counter()
+        audio_bytes = None
         try:
             tts_res = await tts_client.synthesize(
                 text=response_text,
@@ -243,6 +253,25 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 )
         except Exception as tts_err:
             logger.error(f"WebRTC TTS generation error: {tts_err}")
+
+        tts_latency_ms = (time.perf_counter() - tts_start) * 1000
+        total_latency_ms = stt_latency_ms + nlu_latency_ms + tts_latency_ms
+
+        # Live telemetry & audio debug capture
+        live_inspector.save_turn(
+            session_id=session.session_id,
+            turn_id=curr_turn,
+            channel="webrtc",
+            user_audio_bytes=user_audio_bytes,
+            user_transcript=query_text,
+            assistant_response_text=response_text,
+            assistant_audio_bytes=audio_bytes,
+            stt_latency_ms=stt_latency_ms,
+            nlu_latency_ms=nlu_latency_ms,
+            tts_latency_ms=tts_latency_ms,
+            total_latency_ms=total_latency_ms,
+            handled_deterministically=handled_deterministically
+        )
 
         _send_dc_message({
             "type": "status",
@@ -275,6 +304,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 })
 
                 # Sarvam STT Transcription
+                stt_start = time.perf_counter()
                 try:
                     stt_res = await stt_client.transcribe(
                         audio_bytes=wav_bytes,
@@ -286,11 +316,17 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                     logger.error(f"WebRTC STT Error: {ex}")
                     transcript = ""
 
+                stt_latency_ms = (time.perf_counter() - stt_start) * 1000
+
                 if not transcript:
                     _send_dc_message({"type": "status", "status": "listening"})
                     return
 
-                await _process_query_and_reply(transcript)
+                await _process_query_and_reply(
+                    query_text=transcript,
+                    user_audio_bytes=wav_bytes,
+                    stt_latency_ms=stt_latency_ms
+                )
 
             receiver = InboundAudioReceiver(
                 track=track,
