@@ -145,14 +145,109 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         @channel.on("message")
         def on_message(message):
             try:
-                data = json.loads(message)
+                data = json.loads(message) if isinstance(message, str) else {}
                 mtype = data.get("type")
                 if mtype in ("interrupt", "user_speaking"):
                     outbound_audio_track.flush()
                     session.interrupt()
-                    _send_dc_message({"type": "status", "status": "listening"})
+                    _send_dc_message({"type": "interrupted", "status": "listening"})
+                elif mtype == "reset":
+                    session.history.clear()
+                    context_engine.clear_context(session.session_id)
+                    _send_dc_message({"type": "status", "status": "idle", "message": "Conversation reset."})
+                elif mtype == "ping":
+                    _send_dc_message({"type": "pong"})
+                elif mtype == "text":
+                    query_text = (data.get("text") or "").strip()
+                    if query_text:
+                        asyncio.create_task(_process_query_and_reply(query_text))
             except Exception as ex:
                 logger.debug(f"DataChannel message parse error: {ex}")
+
+    # Helper function for unified processing of voice transcripts and text queries
+    async def _process_query_and_reply(query_text: str):
+        if not query_text:
+            _send_dc_message({"type": "status", "status": "listening"})
+            return
+
+        connection_meta["turn_count"] += 1
+        curr_turn = session.add_user_message(query_text)
+
+        _send_dc_message({
+            "type": "transcript",
+            "role": "user",
+            "text": query_text
+        })
+
+        # Step B: Tier 1 Deterministic Context Engine
+        _send_dc_message({
+            "type": "status",
+            "status": "thinking",
+            "stage": "nlu"
+        })
+        ctx_response = context_engine.process_turn(session.session_id, query_text)
+        response_text = ctx_response.get("text", "")
+        map_action = ctx_response.get("map_action")
+        handled_deterministically = ctx_response.get("handled_deterministically", True)
+
+        # Step C: Tier 2 Hybrid LLM with Transit Tools if required
+        if not handled_deterministically:
+            _send_dc_message({
+                "type": "status",
+                "status": "thinking",
+                "stage": "llm"
+            })
+            try:
+                llm_out = await llm_client.generate_response(
+                    messages=session.history,
+                    language=session.current_language
+                )
+                if llm_out and llm_out.strip():
+                    response_text = clean_text_for_voice(llm_out)
+            except Exception as e:
+                logger.error(f"WebRTC LLM tool calling failed: {e}")
+
+        if not response_text:
+            response_text = "मला समजले नाही. कृपया पुन्हा सांगा."
+
+        session.add_assistant_message(response_text, curr_turn)
+        _send_dc_message({
+            "type": "transcript",
+            "role": "assistant",
+            "text": response_text
+        })
+
+        if map_action:
+            _send_dc_message({
+                "type": "map_action",
+                "action": map_action.get("action"),
+                "data": map_action.get("data")
+            })
+
+        # Step D: Synthesize & Stream Speech
+        _send_dc_message({
+            "type": "status",
+            "status": "speaking"
+        })
+
+        try:
+            tts_res = await tts_client.synthesize(
+                text=response_text,
+                language_code=session.current_language
+            )
+            audio_bytes = tts_res.get("audio_bytes")
+            if audio_bytes:
+                await outbound_audio_track.enqueue_audio_bytes(
+                    audio_bytes=audio_bytes,
+                    utterance_id=str(curr_turn)
+                )
+        except Exception as tts_err:
+            logger.error(f"WebRTC TTS generation error: {tts_err}")
+
+        _send_dc_message({
+            "type": "status",
+            "status": "listening"
+        })
 
     # 6. Inbound Media Track Consumption & AI Intelligence Pipeline
     @pc.on("track")
@@ -173,16 +268,13 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 if not wav_bytes or len(wav_bytes) < 640:
                     return
 
-                connection_meta["turn_count"] += 1
-                curr_turn = session.current_turn_id
-
                 _send_dc_message({
                     "type": "status",
                     "status": "thinking",
                     "stage": "stt"
                 })
 
-                # Step A: Sarvam STT Transcription
+                # Sarvam STT Transcription
                 try:
                     stt_res = await stt_client.transcribe(
                         audio_bytes=wav_bytes,
@@ -198,77 +290,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                     _send_dc_message({"type": "status", "status": "listening"})
                     return
 
-                session.add_user_message(transcript)
-                _send_dc_message({
-                    "type": "transcript",
-                    "role": "user",
-                    "text": transcript
-                })
-
-                # Step B: Tier 1 Deterministic Context Engine
-                ctx_response = context_engine.process_turn(session.session_id, transcript)
-                response_text = ctx_response.get("text", "")
-                map_action = ctx_response.get("map_action")
-                handled_deterministically = ctx_response.get("handled_deterministically", True)
-
-                # Step C: Tier 2 Hybrid LLM with Transit Tools if required
-                if not handled_deterministically:
-                    _send_dc_message({
-                        "type": "status",
-                        "status": "thinking",
-                        "stage": "llm"
-                    })
-                    try:
-                        llm_out = await llm_client.generate_response(
-                            messages=session.history,
-                            language=session.current_language
-                        )
-                        if llm_out and llm_out.strip():
-                            response_text = clean_text_for_voice(llm_out)
-                    except Exception as e:
-                        logger.error(f"WebRTC LLM tool calling failed: {e}")
-
-                if not response_text:
-                    response_text = "मला समजले नाही. कृपया पुन्हा सांगा."
-
-                session.add_assistant_message(response_text, curr_turn)
-                _send_dc_message({
-                    "type": "transcript",
-                    "role": "assistant",
-                    "text": response_text
-                })
-
-                if map_action:
-                    _send_dc_message({
-                        "type": "map_action",
-                        "action": map_action.get("action"),
-                        "data": map_action.get("data")
-                    })
-
-                # Step D: Synthesize & Stream Speech
-                _send_dc_message({
-                    "type": "status",
-                    "status": "speaking"
-                })
-
-                try:
-                    tts_res = await tts_client.synthesize(
-                        text=response_text,
-                        language_code=session.current_language
-                    )
-                    audio_bytes = tts_res.get("audio_bytes")
-                    if audio_bytes:
-                        await outbound_audio_track.enqueue_audio_bytes(
-                            audio_bytes=audio_bytes,
-                            utterance_id=str(curr_turn)
-                        )
-                except Exception as tts_err:
-                    logger.error(f"WebRTC TTS generation error: {tts_err}")
-
-                _send_dc_message({
-                    "type": "status",
-                    "status": "listening"
-                })
+                await _process_query_and_reply(transcript)
 
             receiver = InboundAudioReceiver(
                 track=track,

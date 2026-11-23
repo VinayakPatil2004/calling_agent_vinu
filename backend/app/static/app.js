@@ -141,9 +141,7 @@ function setupEventListeners() {
   // Clear chat
   elements.btnClearChat.addEventListener('click', () => {
     elements.transcriptFeed.innerHTML = '';
-    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-      state.ws.send(JSON.stringify({ type: 'reset' }));
-    }
+    sendControlMessage({ type: 'reset' });
   });
 
   // Quick prompt chips
@@ -343,6 +341,20 @@ function fallbackToWebSocket() {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
     initWebSocket();
   }
+}
+
+// Unified control message sender across WebRTC DataChannel and WebSocket
+function sendControlMessage(payload) {
+  const jsonStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  if (state.isWebRTCActive && state.dataChannel && state.dataChannel.readyState === 'open') {
+    state.dataChannel.send(jsonStr);
+    return true;
+  }
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(jsonStr);
+    return true;
+  }
+  return false;
 }
 
 // --- WebSocket Connection ---
@@ -707,13 +719,11 @@ function triggerBargeIn(isAcoustic = false) {
   state.lastMeasuredInterruptionLatencyMs = latencyMs;
   console.log(`[Barge-In] Turn ${turnToInterrupt} interrupted (acoustic=${isAcoustic}, latency=${latencyMs}ms)`);
 
-  // 2. Instantly notify backend over WebSocket
-  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    state.ws.send(JSON.stringify({
-      type: 'interrupt',
-      turn_id: turnToInterrupt
-    }));
-  }
+  // 2. Instantly notify backend over WebRTC DataChannel or WebSocket
+  sendControlMessage({
+    type: 'interrupt',
+    turn_id: turnToInterrupt
+  });
 
   // 3. Handle speech recording based on trigger type:
   state.speechOnsetConsecutiveFrames = 0;
@@ -1324,6 +1334,15 @@ async function handleUtteranceRecorded(captureSession = null) {
     return;
   }
 
+  // Phase 8 Dual-Mode Guard: If WebRTC mode is active, microphone audio is already
+  // streaming continuously via native RTP track to server VAD. Skip duplicate WebSocket blob upload.
+  if (state.isWebRTCActive) {
+    console.debug(`[AudioCapture] WebRTC active: Audio streamed continuously via RTP track for #${session.id}.`);
+    session.completed = true;
+    session.utteranceProcessed = true;
+    return;
+  }
+
   // 1. Prevent duplicate processing or processing disposed sessions
   if (session.utteranceProcessed || session.completed || session.disposed) {
     console.debug(`[AudioCapture] Capture #${session.id} already completed or disposed (stopReason: ${session.stopReason || 'none'}).`);
@@ -1409,6 +1428,10 @@ async function handleUtteranceRecorded(captureSession = null) {
 
 function sendAudioBlob(blob, mimeType, durationMs = 0, captureId = 0) {
   return new Promise((resolve, reject) => {
+    if (state.isWebRTCActive) {
+      resolve();
+      return;
+    }
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
       console.warn(`[AudioCapture] Cannot send audio for #${captureId}: WebSocket is not open.`);
       showMicError('WebSocket disconnected during audio upload.');
@@ -1751,12 +1774,8 @@ function sendTextMessage() {
 
   elements.textInput.value = '';
 
-  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    state.ws.send(JSON.stringify({
-      type: 'text',
-      text: text,
-      language: state.selectedLanguage
-    }));
+  if (sendControlMessage({ type: 'text', text: text, language: state.selectedLanguage })) {
+    // Successfully dispatched via active WebRTC DataChannel or WebSocket
   } else {
     // REST fallback
     fetch('/api/chat', {

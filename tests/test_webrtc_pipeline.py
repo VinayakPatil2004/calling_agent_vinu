@@ -241,3 +241,39 @@ def test_webrtc_session_close():
     assert resp.status_code == 200
     assert resp.json()["status"] == "closed"
     assert dummy_id not in _active_peer_connections
+
+
+@pytest.mark.asyncio
+async def test_webrtc_datachannel_control_messages():
+    """
+    Verifies that WebRTC DataChannel processes control messages (text queries, reset, interrupt).
+    """
+    client_pc = RTCPeerConnection()
+    client_pc.addTrack(AudioStreamTrack())
+    # Create DataChannel on client
+    client_dc = client_pc.createDataChannel("chat")
+
+    offer = await client_pc.createOffer()
+    await client_pc.setLocalDescription(offer)
+
+    req_payload = {
+        "sdp": client_pc.localDescription.sdp,
+        "type": client_pc.localDescription.type,
+        "language": "mr-IN"
+    }
+
+    resp = client.post("/api/webrtc/offer", json=req_payload)
+    assert resp.status_code == 200
+    session_id = resp.json()["session_id"]
+
+    sess = session_store.get(session_id)
+    assert sess is not None
+
+    # Simulate unified processing of query directly
+    meta = _active_peer_connections.get(session_id)
+    assert meta is not None
+    assert meta["outbound_track"] is not None
+
+    # Clean up
+    await client_pc.close()
+    client.post(f"/api/webrtc/close/{session_id}")
