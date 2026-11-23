@@ -1,0 +1,316 @@
+"""
+WebRTC Media Processing Pipeline for CityLinc Voice Agent.
+Handles incoming Opus media tracks, PyAV resampling (48kHz -> 16kHz PCM),
+server-side silence VAD, and outgoing 20ms frame clock with barge-in queue purging.
+"""
+import asyncio
+import fractions
+import io
+import logging
+import math
+import struct
+import time
+import wave
+from typing import Callable, Optional, List
+import av
+from aiortc import MediaStreamTrack
+
+logger = logging.getLogger("citylinc.webrtc.media")
+
+def calculate_pcm16_rms(pcm_bytes: bytes) -> float:
+    """Calculates RMS energy of 16-bit signed integer mono PCM bytes."""
+    count = len(pcm_bytes) // 2
+    if count == 0:
+        return 0.0
+    try:
+        format_str = f"<{count}h"
+        shorts = struct.unpack(format_str, pcm_bytes)
+        sum_sq = sum(s * s for s in shorts)
+        return math.sqrt(sum_sq / count)
+    except Exception as e:
+        logger.debug(f"RMS calculation error: {e}")
+        return 0.0
+
+def create_wav_bytes(pcm_16k_mono: bytes) -> bytes:
+    """Wraps raw 16kHz 16-bit mono PCM into a standard WAV container."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(16000)
+        wav_file.writeframes(pcm_16k_mono)
+    return buf.getvalue()
+
+
+class CityLincAudioTrack(MediaStreamTrack):
+    """
+    Outbound WebRTC Audio Track.
+    Paces audio frames at exact 20ms intervals (48,000 Hz, 960 samples per frame).
+    Provides instant queue flushing on barge-in and comfort noise/silence generation when idle.
+    """
+    kind = "audio"
+
+    def __init__(self, sample_rate: int = 48000):
+        super().__init__()
+        self.sample_rate = sample_rate
+        self.samples_per_frame = int(sample_rate * 0.02)  # 960 samples for 20ms @ 48kHz
+        self._queue: asyncio.Queue[Optional[av.AudioFrame]] = asyncio.Queue()
+        self._timestamp = 0
+        self._time_base = fractions.Fraction(1, self.sample_rate)
+        self._silence_pcm = bytes(self.samples_per_frame * 2)  # 16-bit signed zeros
+        self._is_active = True
+        self._active_utterance_id: Optional[str] = None
+
+    async def recv(self) -> av.AudioFrame:
+        """
+        WebRTC engine calls recv() every 20ms.
+        Yields enqueued speech frame or silence frame with monotonic timestamp.
+        """
+        frame: Optional[av.AudioFrame] = None
+        try:
+            # Check if an audio frame is available without blocking indefinitely
+            frame = self._queue.get_nowait()
+        except asyncio.QueueEmpty:
+            frame = None
+
+        if frame is None:
+            # Generate 20ms silence frame (comfort noise / DTX)
+            frame = av.AudioFrame(format="s16", layout="mono", samples=self.samples_per_frame)
+            frame.planes[0].update(self._silence_pcm)
+
+        frame.pts = self._timestamp
+        frame.time_base = self._time_base
+        self._timestamp += self.samples_per_frame
+        return frame
+
+    def flush(self) -> int:
+        """
+        Instant Barge-In Flush.
+        Purges all pending audio frames from the queue within microseconds.
+        Returns the number of discarded frames.
+        """
+        discarded = 0
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+                discarded += 1
+            except asyncio.QueueEmpty:
+                break
+        self._active_utterance_id = None
+        logger.info(f"CityLincAudioTrack flushed {discarded} pending frames ({discarded * 20}ms) on barge-in.")
+        return discarded
+
+    async def enqueue_audio_bytes(self, audio_bytes: bytes, utterance_id: Optional[str] = None):
+        """
+        Decodes incoming audio (WAV, MP3, etc.), resamples to 48kHz mono s16,
+        slices into exact 960-sample frames, and enqueues them.
+        """
+        if not audio_bytes or len(audio_bytes) < 44:
+            return
+
+        self._active_utterance_id = utterance_id
+        current_utterance = utterance_id
+
+        def _decode_and_resample() -> List[av.AudioFrame]:
+            frames_to_send = []
+            try:
+                container = av.open(io.BytesIO(audio_bytes))
+                resampler = av.AudioResampler(
+                    format="s16",
+                    layout="mono",
+                    rate=self.sample_rate
+                )
+
+                pcm_accumulator = bytearray()
+                bytes_per_frame = self.samples_per_frame * 2  # 16-bit = 2 bytes per sample
+
+                for stream in container.streams.audio:
+                    for packet in container.demux(stream):
+                        for frame in packet.decode():
+                            for resampled in resampler.resample(frame):
+                                pcm_accumulator.extend(bytes(resampled.planes[0]))
+                                while len(pcm_accumulator) >= bytes_per_frame:
+                                    chunk = bytes(pcm_accumulator[:bytes_per_frame])
+                                    del pcm_accumulator[:bytes_per_frame]
+
+                                    out_frame = av.AudioFrame(
+                                        format="s16",
+                                        layout="mono",
+                                        samples=self.samples_per_frame
+                                    )
+                                    out_frame.planes[0].update(chunk)
+                                    frames_to_send.append(out_frame)
+
+                # Send remaining samples with zero-padding if any
+                if len(pcm_accumulator) > 0:
+                    padding = bytes_per_frame - len(pcm_accumulator)
+                    chunk = bytes(pcm_accumulator) + bytes(padding)
+                    out_frame = av.AudioFrame(
+                        format="s16",
+                        layout="mono",
+                        samples=self.samples_per_frame
+                    )
+                    out_frame.planes[0].update(chunk)
+                    frames_to_send.append(out_frame)
+
+            except Exception as ex:
+                logger.error(f"Error decoding audio for WebRTC outbound track: {ex}", exc_info=True)
+            return frames_to_send
+
+        # Perform CPU decoding/resampling in thread pool to prevent event loop lag
+        frames = await asyncio.to_thread(_decode_and_resample)
+
+        # Enqueue frames only if utterance hasn't been cancelled by barge-in in the meantime
+        if self._active_utterance_id == current_utterance or current_utterance is None:
+            for f in frames:
+                if self._active_utterance_id != current_utterance and current_utterance is not None:
+                    break  # Dropped midway due to barge-in
+                await self._queue.put(f)
+            logger.debug(f"Enqueued {len(frames)} frames ({len(frames)*20}ms audio) for utterance {current_utterance}")
+
+    def close(self):
+        """Stops track and cleans up."""
+        self._is_active = False
+        self.flush()
+
+
+class InboundAudioReceiver:
+    """
+    Listens to incoming browser microphone track (MediaStreamTrack),
+    resamples Opus frames to 16kHz mono PCM, applies energy-based VAD,
+    triggers barge-in upon speech detection, and packages complete utterances as WAV.
+    """
+
+    def __init__(
+        self,
+        track: MediaStreamTrack,
+        on_speech_started: Optional[Callable[[], None]] = None,
+        on_utterance_complete: Optional[Callable[[bytes], asyncio.Future]] = None,
+        speech_energy_threshold: float = 450.0,
+        silence_duration_ms: int = 400,
+        min_speech_duration_ms: int = 150,
+        max_utterance_seconds: float = 12.0
+    ):
+        self.track = track
+        self.on_speech_started = on_speech_started
+        self.on_utterance_complete = on_utterance_complete
+        self.speech_energy_threshold = speech_energy_threshold
+        self.silence_frames_needed = max(5, int(silence_duration_ms / 20))
+        self.min_speech_frames = max(2, int(min_speech_duration_ms / 20))
+        self.max_frames = int(max_utterance_seconds * 50)
+
+        self.resampler = av.AudioResampler(
+            format="s16",
+            layout="mono",
+            rate=16000
+        )
+
+        self._running = False
+        self._task: Optional[asyncio.Task] = None
+        self._pcm_buffer = bytearray()
+        self._is_speaking = False
+        self._speech_frame_count = 0
+        self._silence_frame_count = 0
+
+    def start(self) -> asyncio.Task:
+        """Starts background consumption of incoming WebRTC audio frames."""
+        self._running = True
+        self._task = asyncio.create_task(self._read_loop())
+        return self._task
+
+    async def stop(self):
+        """Stops audio receiver loop gracefully."""
+        self._running = False
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+
+    async def _read_loop(self):
+        """Continuous frame reading loop."""
+        logger.info("Inbound WebRTC audio receiver loop started.")
+        pcm_accumulator = bytearray()
+        bytes_per_16k_frame = 320 * 2  # 20ms @ 16kHz mono 16-bit = 640 bytes
+
+        try:
+            while self._running:
+                try:
+                    frame = await self.track.recv()
+                except Exception as ex:
+                    logger.debug(f"Inbound track recv ended or errored: {ex}")
+                    break
+
+                # Resample incoming frame to 16kHz mono s16
+                resampled_frames = self.resampler.resample(frame)
+                for rf in resampled_frames:
+                    pcm_accumulator.extend(bytes(rf.planes[0]))
+
+                # Process all 20ms (640-byte) blocks
+                while len(pcm_accumulator) >= bytes_per_16k_frame:
+                    chunk = bytes(pcm_accumulator[:bytes_per_16k_frame])
+                    del pcm_accumulator[:bytes_per_16k_frame]
+                    await self._process_20ms_chunk(chunk)
+
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error in inbound WebRTC read loop: {e}", exc_info=True)
+        finally:
+            logger.info("Inbound WebRTC audio receiver loop stopped.")
+
+    async def _process_20ms_chunk(self, chunk: bytes):
+        """VAD State Machine processing for each 20ms chunk of 16kHz PCM."""
+        rms = calculate_pcm16_rms(chunk)
+        is_speech_frame = rms > self.speech_energy_threshold
+
+        if is_speech_frame:
+            self._silence_frame_count = 0
+            self._speech_frame_count += 1
+
+            if not self._is_speaking and self._speech_frame_count >= self.min_speech_frames:
+                # Speech onset detected!
+                self._is_speaking = True
+                logger.info(f"WebRTC VAD: User started speaking (RMS: {rms:.1f} > {self.speech_energy_threshold}).")
+                if self.on_speech_started:
+                    try:
+                        res = self.on_speech_started()
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except Exception as ex:
+                        logger.error(f"Error in on_speech_started callback: {ex}")
+
+            if self._is_speaking:
+                self._pcm_buffer.extend(chunk)
+
+        else:
+            # Silence frame
+            if self._is_speaking:
+                self._pcm_buffer.extend(chunk)
+                self._silence_frame_count += 1
+
+                # Check if silence threshold reached or max duration exceeded
+                total_frames = len(self._pcm_buffer) // 640
+                if self._silence_frame_count >= self.silence_frames_needed or total_frames >= self.max_frames:
+                    logger.info(
+                        f"WebRTC VAD: Utterance completed (duration: {total_frames * 20}ms, "
+                        f"silence frames: {self._silence_frame_count})."
+                    )
+                    completed_pcm = bytes(self._pcm_buffer)
+                    self._pcm_buffer.clear()
+                    self._is_speaking = False
+                    self._speech_frame_count = 0
+                    self._silence_frame_count = 0
+
+                    # Convert to WAV and trigger callback
+                    wav_bytes = create_wav_bytes(completed_pcm)
+                    if self.on_utterance_complete and len(completed_pcm) >= 640 * self.min_speech_frames:
+                        try:
+                            res = self.on_utterance_complete(wav_bytes)
+                            if asyncio.iscoroutine(res):
+                                await res
+                        except Exception as ex:
+                            logger.error(f"Error in on_utterance_complete callback: {ex}")
+            else:
+                self._speech_frame_count = 0

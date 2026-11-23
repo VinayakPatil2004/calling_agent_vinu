@@ -49,7 +49,13 @@ const state = {
   currentTurnId: 0,
   selectedLanguage: 'auto',
   bargeInOnsetTimestamp: 0,
-  lastMeasuredInterruptionLatencyMs: 0
+  lastMeasuredInterruptionLatencyMs: 0,
+  // Phase 8 WebRTC Dual-Mode Integration
+  peerConnection: null,
+  dataChannel: null,
+  webrtcSessionId: null,
+  useWebRTC: true,
+  isWebRTCActive: false
 };
 
 // DOM Elements
@@ -199,6 +205,143 @@ async function checkApiStatus() {
     console.warn('API status check error:', e);
     elements.apiKeyIndicator.textContent = 'Offline';
     elements.apiKeyIndicator.className = 'pill pill-warning';
+  }
+}
+
+// --- WebRTC Dual-Mode Connection (Phase 8) ---
+async function initWebRTC(stream) {
+  if (typeof RTCPeerConnection === 'undefined') {
+    fallbackToWebSocket();
+    return;
+  }
+
+  elements.wsBadge.textContent = 'Connecting WebRTC...';
+  elements.wsBadge.className = 'badge badge-neutral';
+
+  let fallbackTimeout = null;
+
+  try {
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+    });
+    state.peerConnection = pc;
+
+    // Attach local audio track for hardware AEC
+    if (stream && stream.getAudioTracks().length > 0) {
+      pc.addTrack(stream.getAudioTracks()[0], stream);
+    }
+
+    // Inbound server audio track handler
+    pc.ontrack = (event) => {
+      console.log('WebRTC remote audio track received:', event.track);
+      if (elements.audioPlayer) {
+        elements.audioPlayer.srcObject = event.streams[0] || new MediaStream([event.track]);
+        elements.audioPlayer.play().catch(e => console.warn('WebRTC audio autoplay:', e));
+      }
+    };
+
+    // DataChannel for fast status and map events
+    const dc = pc.createDataChannel('chat');
+    state.dataChannel = dc;
+
+    dc.onopen = () => {
+      console.log('WebRTC DataChannel opened.');
+      state.isWebRTCActive = true;
+      if (fallbackTimeout) clearTimeout(fallbackTimeout);
+      elements.wsBadge.textContent = 'WebRTC (Ultra-Fast)';
+      elements.wsBadge.className = 'badge badge-online';
+      checkApiStatus();
+    };
+
+    dc.onmessage = (event) => {
+      try {
+        handleServerMessage(JSON.parse(event.data));
+      } catch (err) {
+        console.error('DataChannel parse error:', err);
+      }
+    };
+
+    // Connection state & ICE state monitoring
+    pc.oniceconnectionstatechange = () => {
+      console.log('WebRTC ICE state:', pc.iceConnectionState);
+      if (pc.iceConnectionState === 'connected') {
+        if (fallbackTimeout) clearTimeout(fallbackTimeout);
+        state.isWebRTCActive = true;
+        elements.wsBadge.textContent = 'WebRTC (Ultra-Fast)';
+        elements.wsBadge.className = 'badge badge-online';
+      } else if (['failed', 'disconnected'].includes(pc.iceConnectionState)) {
+        console.warn('WebRTC connection failed. Falling back to WebSocket.');
+        fallbackToWebSocket();
+      }
+    };
+
+    // 3.0s strict fallback timer for restrictive firewalls
+    fallbackTimeout = setTimeout(() => {
+      if (!state.isWebRTCActive) {
+        console.warn('WebRTC connection took >3.0s. Falling back to WebSocket.');
+        fallbackToWebSocket();
+      }
+    }, 3000);
+
+    // Create SDP Offer
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    // Non-trickle SDP gathering
+    await new Promise((resolve) => {
+      if (pc.iceGatheringState === 'complete') {
+        resolve();
+      } else {
+        const checkGathering = () => {
+          if (pc.iceGatheringState === 'complete') {
+            pc.removeEventListener('icegatheringstatechange', checkGathering);
+            resolve();
+          }
+        };
+        pc.addEventListener('icegatheringstatechange', checkGathering);
+        setTimeout(resolve, 1500); // Max 1.5s gathering wait
+      }
+    });
+
+    const response = await fetch('/api/webrtc/offer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sdp: pc.localDescription.sdp,
+        type: pc.localDescription.type,
+        language: state.selectedLanguage || 'mr-IN'
+      })
+    });
+
+    if (!response.ok) {
+      throw new Error(`WebRTC offer rejected with status ${response.status}`);
+    }
+
+    const answer = await response.json();
+    state.webrtcSessionId = answer.session_id;
+    await pc.setRemoteDescription(new RTCSessionDescription({
+      sdp: answer.sdp,
+      type: answer.type
+    }));
+
+  } catch (err) {
+    console.warn('WebRTC initialization failed:', err);
+    if (fallbackTimeout) clearTimeout(fallbackTimeout);
+    fallbackToWebSocket();
+  }
+}
+
+function fallbackToWebSocket() {
+  if (state.isWebRTCActive) return;
+  if (state.peerConnection) {
+    try { state.peerConnection.close(); } catch (e) {}
+    state.peerConnection = null;
+    state.dataChannel = null;
+  }
+  state.isWebRTCActive = false;
+  console.log('Activating fallback: Connecting via WebSocket...');
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    initWebSocket();
   }
 }
 
@@ -665,8 +808,10 @@ async function startConversation() {
     elements.micBadge.className = 'badge badge-online';
     setMicStage('Permission: Granted', 'pill-active');
 
-    // 3. Connect WebSocket if not open
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    // 3. Connect WebRTC with graceful WebSocket fallback
+    if (state.useWebRTC && typeof RTCPeerConnection !== 'undefined') {
+      initWebRTC(stream);
+    } else if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
       initWebSocket();
     }
 
@@ -728,6 +873,14 @@ function stopConversation() {
   if (state.ws) {
     state.ws.close();
     state.ws = null;
+  }
+
+  // Close WebRTC PeerConnection
+  if (state.peerConnection) {
+    try { state.peerConnection.close(); } catch (e) {}
+    state.peerConnection = null;
+    state.dataChannel = null;
+    state.isWebRTCActive = false;
   }
 
   state.isRecording = false;

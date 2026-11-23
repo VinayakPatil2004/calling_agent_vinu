@@ -16,6 +16,7 @@ from backend.app.api.location_routes import router as location_router
 from backend.app.api.transit_routes import routes_router, timetable_router, places_router
 from backend.app.api.telephony_routes import router as telephony_router
 from backend.app.api.voicelink_routes import router as voicelink_router
+from backend.app.api.webrtc_routes import router as webrtc_router
 from backend.app.services.citylinc_knowledge import knowledge_service
 from backend.app.services.call_restriction_service import call_restriction_service
 
@@ -59,6 +60,7 @@ app.include_router(timetable_router)
 app.include_router(places_router)
 app.include_router(telephony_router)
 app.include_router(voicelink_router)
+app.include_router(webrtc_router)
 
 # Static files directory
 STATIC_DIR = Path(__file__).resolve().parent / "static"
