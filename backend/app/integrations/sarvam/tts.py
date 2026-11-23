@@ -53,6 +53,48 @@ class SarvamTTSClient:
         self.endpoint = f"{self.base_url}/text-to-speech"
         self.model = settings.SARVAM_TTS_MODEL
 
+    async def _try_edge_tts_fallback(
+        self,
+        text: str,
+        language_code: str = "mr-IN",
+        speaker: str = "shubh",
+        pace: float = 1.0,
+        model: str = "bulbul:v3",
+        codec: str = "mp3",
+        include_raw_bytes: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        """Attempts synthesis via free Microsoft Edge-TTS before static chime fallback."""
+        try:
+            from backend.app.services.edge_tts_service import edge_tts_service
+            audio_bytes = await edge_tts_service.synthesize(text=text, language_code=language_code)
+            if audio_bytes and len(audio_bytes) > 200:
+                b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+                # Persist to dynamic cache so future identical queries are 0ms
+                dynamic_tts_cache.put(
+                    text=text,
+                    language_code=language_code,
+                    speaker=speaker,
+                    pace=pace,
+                    model=model,
+                    codec=codec,
+                    audio_base64=b64_audio,
+                    audio_bytes=audio_bytes
+                )
+                res = {
+                    "audio_base64": b64_audio,
+                    "format": f"audio/{codec}",
+                    "language_code": language_code,
+                    "provider": "edge_tts",
+                    "is_fallback": True,
+                    "cached": False
+                }
+                if include_raw_bytes:
+                    res["audio_bytes"] = audio_bytes
+                return res
+        except Exception as e:
+            logger.warning(f"Edge-TTS fallback attempted but failed: {e}")
+        return None
+
     async def synthesize(
         self,
         text: str,
@@ -103,9 +145,15 @@ class SarvamTTSClient:
         if cached_result:
             return cached_result
 
-        # 1. Fallback to simulation tone if API key is not configured
+        # 1. Fallback if API key is not configured (Edge-TTS first, then static chimes)
         if not self.api_key or len(self.api_key) < 5:
-            logger.warning("SARVAM_API_KEY is not configured in backend/.env. Returning cached audio asset.")
+            logger.warning("SARVAM_API_KEY is not configured in backend/.env. Attempting Edge-TTS fallback.")
+            edge_res = await self._try_edge_tts_fallback(
+                clean_text, language_code, target_speaker, pace, target_model, output_audio_codec, include_raw_bytes
+            )
+            if edge_res:
+                return edge_res
+
             matched_key = audio_cache.match_text_to_key(clean_text)
             wav_bytes, b64_audio = audio_cache.get_wav_audio(matched_key)
             sim_res = {
@@ -119,9 +167,16 @@ class SarvamTTSClient:
                 sim_res["audio_bytes"] = wav_bytes
             return sim_res
 
-        # 2. Check Circuit Breaker
+        # 2. Check Circuit Breaker (Quota Exhausted 402 or Outage -> Edge-TTS first, then static chimes)
         if not sarvam_circuit_breaker.can_execute():
-            logger.warning(f"Sarvam Circuit Breaker is OPEN. Bypassing external call for '{clean_text[:30]}...'")
+            logger.warning(f"Sarvam Circuit Breaker is OPEN. Attempting free Edge-TTS fallback for '{clean_text[:30]}...'")
+            edge_res = await self._try_edge_tts_fallback(
+                clean_text, language_code, target_speaker, pace, target_model, output_audio_codec, include_raw_bytes
+            )
+            if edge_res:
+                edge_res["circuit_open"] = True
+                return edge_res
+
             matched_key = audio_cache.match_text_to_key(clean_text)
             wav_bytes, b64_audio = audio_cache.get_wav_audio(matched_key)
             circuit_res = {
@@ -195,7 +250,7 @@ class SarvamTTSClient:
                             api_res["audio_bytes"] = raw_bytes
                         return api_res
 
-                # Non-200 Response
+                # Non-200 Response (e.g. 402 Quota Exhausted, 5xx)
                 err_msg = f"Sarvam TTS returned status {response.status_code}: {response.text[:120]}"
                 logger.error(err_msg)
                 sarvam_circuit_breaker.record_failure(status_code=response.status_code, error_message=err_msg)
@@ -203,7 +258,15 @@ class SarvamTTSClient:
                 if raise_on_error:
                     raise SarvamAPIError(err_msg, details={"status": response.status_code, "response": response.text})
 
-                # Safe Fallback
+                # Safe Failover: Try Free Microsoft Edge-TTS Neural Voice
+                edge_res = await self._try_edge_tts_fallback(
+                    clean_text, language_code, target_speaker, pace, target_model, output_audio_codec, include_raw_bytes
+                )
+                if edge_res:
+                    edge_res["status_code"] = response.status_code
+                    return edge_res
+
+                # Emergency Fallback to static chimes
                 matched_key = audio_cache.match_text_to_key(clean_text)
                 wav_bytes, b64_audio = audio_cache.get_wav_audio(matched_key)
                 fallback_res = {
@@ -225,6 +288,15 @@ class SarvamTTSClient:
             if raise_on_error:
                 raise SarvamAPIError(f"Network connection error to Sarvam TTS: {e}")
 
+            # Safe Failover: Try Free Microsoft Edge-TTS Neural Voice
+            edge_res = await self._try_edge_tts_fallback(
+                clean_text, language_code, target_speaker, pace, target_model, output_audio_codec, include_raw_bytes
+            )
+            if edge_res:
+                edge_res["error"] = str(e)
+                return edge_res
+
+            # Emergency Fallback to static chimes
             matched_key = audio_cache.match_text_to_key(clean_text)
             wav_bytes, b64_audio = audio_cache.get_wav_audio(matched_key)
             err_res = {

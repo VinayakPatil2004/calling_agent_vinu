@@ -26,6 +26,10 @@ junit.xml
 *.db-wal
 *.db-shm
 data/call_records.db*
+data/tts_cache/*
+!data/tts_cache/.gitkeep
+data/live_debug/*
+!data/live_debug/.gitkeep
 
 # ==============================================================================
 # Backup, scratch & temporary junk

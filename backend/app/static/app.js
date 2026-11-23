@@ -215,21 +215,24 @@ function updateCreditHealth(data) {
     if (elements.sttQuotaPill) { elements.sttQuotaPill.textContent = 'Local'; elements.sttQuotaPill.className = 'pill pill-warning'; }
     if (elements.ttsQuotaPill) { elements.ttsQuotaPill.textContent = 'Cached'; elements.ttsQuotaPill.className = 'pill pill-warning'; }
   } else if (isQuotaExhausted || circuitState === 'OPEN') {
-    // Quota Exhaustion Alert (HTTP 402 or Tripped Circuit)
+    // Quota Exhaustion Alert -> Free Edge-TTS Neural Fallback Active!
     if (elements.creditBadge) {
-      elements.creditBadge.textContent = '🔴 Credits: Exhausted (402)';
-      elements.creditBadge.className = 'badge badge-offline';
-      elements.creditBadge.title = 'Sarvam STT/TTS Quota Exhausted! Running on fallback.';
+      elements.creditBadge.textContent = '🔵 TTS: Edge-TTS Active (Free)';
+      elements.creditBadge.className = 'badge badge-online';
+      elements.creditBadge.title = 'Sarvam credits exhausted. Running on free Microsoft Edge-TTS Neural Voice.';
     }
     if (elements.apiKeyIndicator) {
-      elements.apiKeyIndicator.textContent = 'Credits Exhausted (402)';
-      elements.apiKeyIndicator.className = 'pill pill-danger';
+      elements.apiKeyIndicator.textContent = 'Edge-TTS Fallback';
+      elements.apiKeyIndicator.className = 'pill pill-info';
     }
     if (elements.sttQuotaPill) { elements.sttQuotaPill.textContent = 'Exhausted (402)'; elements.sttQuotaPill.className = 'pill pill-danger'; }
-    if (elements.ttsQuotaPill) { elements.ttsQuotaPill.textContent = 'Exhausted (402)'; elements.ttsQuotaPill.className = 'pill pill-danger'; }
+    if (elements.ttsQuotaPill) { elements.ttsQuotaPill.textContent = 'Edge-TTS (Free)'; elements.ttsQuotaPill.className = 'pill pill-info'; }
 
-    // Show prominent banner
+    // Show banner with reassuring message
     if (elements.quotaAlertBanner) {
+      if (elements.quotaAlertText) {
+        elements.quotaAlertText.textContent = 'Sarvam AI चे क्रेडिट संपले आहे (HTTP 402). सिस्टीमने मोफत Microsoft Edge-TTS Neural Voice (मराठी) वर स्वयंचलित स्विच केले आहे. व्हॉईस सुरळीत चालू राहील!';
+      }
       elements.quotaAlertBanner.style.display = 'flex';
     }
   } else {
