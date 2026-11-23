@@ -82,10 +82,10 @@ async def get_credits_status():
         user_message = "SARVAM_API_KEY कॉन्फिगर केलेली नाही. मोफत Edge-TTS (मराठी) सक्रिय आहे."
     elif is_exhausted:
         display_status = "exhausted"
-        user_message = "Sarvam क्रेडिट संपले आहे (HTTP 402). मोफत Microsoft Edge-TTS Neural Voice (मराठी) स्वयंचलित सक्रिय झाले आहे."
+        user_message = "Sarvam क्रेडिट संपले आहे (HTTP 402). मोफत Google STT व Microsoft Edge-TTS (मराठी) स्वयंचलित सक्रिय झाले आहेत."
     elif quota_info["state"] == "OPEN":
         display_status = "error"
-        user_message = f"Sarvam सर्व्हिस तात्पुरती डाऊन आहे ({quota_info['last_error']}). मोफत Edge-TTS सक्रिय आहे."
+        user_message = f"Sarvam सर्व्हिस तात्पुरती डाऊन आहे ({quota_info['last_error']}). मोफत Google STT व Edge-TTS सक्रिय आहेत."
     else:
         display_status = "active"
         user_message = "Sarvam Saaras v4 STT आणि Bulbul v3 TTS क्रेडिट्स सक्रिय व सुरक्षित आहेत."
@@ -96,8 +96,9 @@ async def get_credits_status():
         "quota_exhausted": is_exhausted,
         "key_configured": has_key,
         "circuit_state": quota_info["state"],
-        "stt_model": settings.SARVAM_STT_MODEL,
+        "stt_model": settings.SARVAM_STT_MODEL if display_status == "active" else "google_free_stt",
         "tts_model": settings.SARVAM_TTS_MODEL if display_status == "active" else "edge_tts:AarohiNeural",
+        "fallback_stt_provider": "google_free",
         "fallback_tts_provider": "edge_tts",
         "message": user_message
     }

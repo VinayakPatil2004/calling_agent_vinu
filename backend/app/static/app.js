@@ -215,23 +215,23 @@ function updateCreditHealth(data) {
     if (elements.sttQuotaPill) { elements.sttQuotaPill.textContent = 'Local'; elements.sttQuotaPill.className = 'pill pill-warning'; }
     if (elements.ttsQuotaPill) { elements.ttsQuotaPill.textContent = 'Cached'; elements.ttsQuotaPill.className = 'pill pill-warning'; }
   } else if (isQuotaExhausted || circuitState === 'OPEN') {
-    // Quota Exhaustion Alert -> Free Edge-TTS Neural Fallback Active!
+    // Quota Exhaustion Alert -> Free STT & Edge-TTS Neural Fallbacks Active!
     if (elements.creditBadge) {
-      elements.creditBadge.textContent = '🔵 TTS: Edge-TTS Active (Free)';
+      elements.creditBadge.textContent = '🔵 Free Hybrid Mode (Active)';
       elements.creditBadge.className = 'badge badge-online';
-      elements.creditBadge.title = 'Sarvam credits exhausted. Running on free Microsoft Edge-TTS Neural Voice.';
+      elements.creditBadge.title = 'Sarvam credits exhausted. Running seamlessly on free Google STT and free Microsoft Edge-TTS.';
     }
     if (elements.apiKeyIndicator) {
-      elements.apiKeyIndicator.textContent = 'Edge-TTS Fallback';
+      elements.apiKeyIndicator.textContent = 'Free STT/TTS Mode';
       elements.apiKeyIndicator.className = 'pill pill-info';
     }
-    if (elements.sttQuotaPill) { elements.sttQuotaPill.textContent = 'Exhausted (402)'; elements.sttQuotaPill.className = 'pill pill-danger'; }
+    if (elements.sttQuotaPill) { elements.sttQuotaPill.textContent = 'Google Free STT'; elements.sttQuotaPill.className = 'pill pill-info'; }
     if (elements.ttsQuotaPill) { elements.ttsQuotaPill.textContent = 'Edge-TTS (Free)'; elements.ttsQuotaPill.className = 'pill pill-info'; }
 
     // Show banner with reassuring message
     if (elements.quotaAlertBanner) {
       if (elements.quotaAlertText) {
-        elements.quotaAlertText.textContent = 'Sarvam AI चे क्रेडिट संपले आहे (HTTP 402). सिस्टीमने मोफत Microsoft Edge-TTS Neural Voice (मराठी) वर स्वयंचलित स्विच केले आहे. व्हॉईस सुरळीत चालू राहील!';
+        elements.quotaAlertText.textContent = 'Sarvam AI चे क्रेडिट संपले आहे (HTTP 402). सिस्टीमने मोफत Google STT आणि Microsoft Edge-TTS (मराठी) वर स्वयंचलित स्विच केले आहे. व्हॉईस सेवा १००% सुरळीत चालू आहे!';
       }
       elements.quotaAlertBanner.style.display = 'flex';
     }

@@ -13,13 +13,29 @@ from backend.app.services.circuit_breaker import sarvam_circuit_breaker
 logger = logging.getLogger("citylinc.sarvam.stt")
 
 class SarvamSTTClient:
-    """Client for Sarvam Speech-to-Text API (Saaras v4 / v1)."""
+    """Client for Sarvam Speech-to-Text API (Saaras v4 / v1) with Free Google STT Fallback."""
 
     def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None):
         self.api_key = settings.SARVAM_API_KEY if api_key is None else api_key
         self.base_url = (base_url or settings.SARVAM_BASE_URL).rstrip("/")
         self.endpoint = f"{self.base_url}/speech-to-text"
         self.model = settings.SARVAM_STT_MODEL
+
+    async def _try_free_stt_fallback(
+        self,
+        audio_bytes: bytes,
+        language_code: str = "mr-IN"
+    ) -> Optional[Dict[str, Any]]:
+        """Attempts transcription via free Google Speech Recognition before returning empty."""
+        try:
+            from backend.app.services.free_stt_service import free_stt_service
+            res = await free_stt_service.transcribe(audio_bytes=audio_bytes, language_code=language_code)
+            if res and res.get("transcript"):
+                logger.info(f"Free Google STT fallback succeeded: '{res['transcript']}' ({res['language_code']})")
+                return res
+        except Exception as e:
+            logger.warning(f"Free STT fallback attempt failed: {e}")
+        return None
 
     async def transcribe(
         self,
@@ -56,9 +72,12 @@ class SarvamSTTClient:
                 "note": "Configure SARVAM_API_KEY in backend/.env for live cloud transcription."
             }
 
-        # Check Circuit Breaker
+        # Check Circuit Breaker (Quota Exhausted 402 or Outage -> Try Free Google STT Fallback)
         if not sarvam_circuit_breaker.can_execute():
-            logger.warning("Sarvam Circuit Breaker is OPEN. Bypassing external STT call.")
+            logger.warning("Sarvam Circuit Breaker is OPEN. Attempting Free Google STT fallback.")
+            free_res = await self._try_free_stt_fallback(audio_bytes, language_code)
+            if free_res and free_res.get("transcript"):
+                return free_res
             return {
                 "transcript": "",
                 "language_code": language_code,
@@ -163,6 +182,12 @@ class SarvamSTTClient:
                     err_msg = f"Sarvam STT failed with status {response.status_code}: {response.text}"
                     logger.error(err_msg)
                     sarvam_circuit_breaker.record_failure(status_code=response.status_code, error_message=err_msg)
+
+                    # Failover to Free Google STT
+                    free_res = await self._try_free_stt_fallback(audio_bytes, language_code)
+                    if free_res and free_res.get("transcript"):
+                        return free_res
+
                     return {
                         "transcript": "",
                         "language_code": language_code,
@@ -189,6 +214,9 @@ class SarvamSTTClient:
         except httpx.TimeoutException as e:
             logger.error(f"Timeout calling Sarvam STT: {e}")
             sarvam_circuit_breaker.record_failure(status_code=504, error_message=str(e))
+            free_res = await self._try_free_stt_fallback(audio_bytes, language_code)
+            if free_res and free_res.get("transcript"):
+                return free_res
             return {
                 "transcript": "",
                 "language_code": language_code,
@@ -199,6 +227,9 @@ class SarvamSTTClient:
         except httpx.RequestError as e:
             logger.error(f"Network error calling Sarvam STT: {e}")
             sarvam_circuit_breaker.record_failure(status_code=502, error_message=str(e))
+            free_res = await self._try_free_stt_fallback(audio_bytes, language_code)
+            if free_res and free_res.get("transcript"):
+                return free_res
             return {
                 "transcript": "",
                 "language_code": language_code,
