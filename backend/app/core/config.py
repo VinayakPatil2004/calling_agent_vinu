@@ -38,7 +38,9 @@ class Settings:
     SARVAM_TTS_MODEL: str = os.getenv("SARVAM_TTS_MODEL", "bulbul:v3")
     SARVAM_TTS_SPEAKER: str = os.getenv("SARVAM_TTS_SPEAKER", "shubh")
     
-    # Alternative LLM Provider Keys (Optional)
+    # Alternative LLM Provider Keys
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "").strip()
     
@@ -76,11 +78,40 @@ class Settings:
     EXOTEL_SUBDOMAIN: str = os.getenv("EXOTEL_SUBDOMAIN", "api.exotel.com").strip()
     DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
     CALL_RECORDS_DB_PATH: Path = ROOT_DIR / "data" / "call_records.db"
+
+    # Security & Administration
+    POLICY_ADMIN_API_KEY: str = os.getenv("POLICY_ADMIN_API_KEY", "").strip()
+    REDIS_URL: str = os.getenv("REDIS_URL", "").strip()
+    POLICY_BROADCAST_READY_TIMEOUT: float = float(os.getenv("POLICY_BROADCAST_READY_TIMEOUT", "5.0"))
+    ALLOWED_ORIGINS: List[str] = [
+        x.strip() for x in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:8000,http://localhost:8000").split(",")
+        if x.strip()
+    ]
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development").lower()
+
+    @property
+    def has_policy_admin_key(self) -> bool:
+        """Returns True if a valid (>=16 chars) policy admin key is configured."""
+        return bool(self.POLICY_ADMIN_API_KEY and len(self.POLICY_ADMIN_API_KEY) >= 16)
+
+    @property
+    def is_insecure_admin_key(self) -> bool:
+        """Returns True if POLICY_ADMIN_API_KEY is missing, too short, or a known placeholder."""
+        val = self.POLICY_ADMIN_API_KEY.lower()
+        if not val or len(val) < 16:
+            return True
+        known_insecure = ("staging_policy_admin_key", "replace_in_vault", "change_me", "admin123", "secret", "password")
+        return any(x in val for x in known_insecure)
     
     @property
     def has_sarvam_key(self) -> bool:
         """Returns True if a Sarvam API key is configured."""
-        return bool(self.SARVAM_API_KEY and len(self.SARVAM_API_KEY) > 8)
+        return bool(self.SARVAM_API_KEY and len(self.SARVAM_API_KEY) > 8 and not self.SARVAM_API_KEY.startswith("your_"))
+
+    @property
+    def has_gemini_key(self) -> bool:
+        """Returns True if a Google Gemini API key is configured."""
+        return bool(self.GEMINI_API_KEY and len(self.GEMINI_API_KEY) > 8 and not self.GEMINI_API_KEY.startswith("your_"))
 
     @property
     def has_any_llm_key(self) -> bool:

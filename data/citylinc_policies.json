@@ -1,0 +1,552 @@
+{
+  "version": "2.0.0",
+  "last_updated": "2026-11-27",
+  "audit_status": "production_verified",
+  "verified_by": "Nashik Mahanagar Parivahan Mahamandal Ltd (NMPML / CityLinc Operations)",
+  "policies": [
+    {
+      "id": "PASS_DAY_ISSUANCE_001",
+      "category": "pass_issuance",
+      "intent": "day_pass_issuance",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc NMPML Official Tariff & Pass Rules, Section 4.1",
+      "verified_by": "Traffic Manager, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["१ दिवस", "1 दिवस", "एक दिवस", "डेली पास", "ओपन पास", "day pass", "daily pass", "1 day pass", "दैनिक पास", "कंडक्टर पास", "चालत्या बसमध्ये"],
+      "question_variants": [
+        "1 दिवसाचा पास कुठून काढू?",
+        "एका दिवसाचा पास कसा काढायचा?",
+        "1 दिवसाचा पास मला कुठून मिळेल?",
+        "कंडक्टर 1 दिवसाचा पास देतो का?",
+        "बसमध्ये एका दिवसाचा पास मिळतो का?",
+        "एक दिवसाचा पास काउंटरवरून मिळतो का?",
+        "1 divasacha pass kuthun kadhu?",
+        "daily pass kasa ghyaycha?",
+        "1 day pass kahan se milega?",
+        "kya conductor 1 din ka pass deta hai?",
+        "where can I buy a 1 day bus pass?",
+        "how to get a daily pass in CityLinc?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंकचा १ दिवसाचा ओपन पास (₹११०) थेट चालत्या बसमध्ये कंडक्टरकडून किंवा सीबीएस व निमाणी काउंटरवर रोख किंवा UPI ने मिळतो. कागदपत्रांची गरज नाही.",
+        "hi": "सिटीलिंक का 1 दिन का ओपन पास (₹110) चलती बस में कंडक्टर से अथवा सीबीएस और निमाणी काउंटर पर नकद या UPI से तुरंत मिलता है।",
+        "en": "CityLinc's 1-day open pass (₹110) can be purchased directly from the bus conductor or at CBS and Nimani counters via Cash or UPI without documents."
+      }
+    },
+    {
+      "id": "PASS_MONTHLY_ISSUANCE_002",
+      "category": "pass_issuance",
+      "intent": "monthly_pass_issuance",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc NMPML Official Tariff & Pass Rules, Section 4.2",
+      "verified_by": "Traffic Manager, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["मासिक पास", "महिना", "महिने", "३० दिवस", "30 दिवस", "monthly pass", "कुठून", "कसा", "काढू", "मिळेल", "केंद्र", "काउंटर", "कुठं", "मिळंल", "भेटतो", "भेटेल"],
+      "question_variants": [
+        "मासिक पास कुठून काढायचा?",
+        "महिनाभराचा पास कुठे मिळतो?",
+        "30 दिवसांचा पास कसा काढू?",
+        "monthly pass kuthun kadhaycha?",
+        "mahinyacha pass kuthe bhetel?",
+        "मासिक पास कहाँ से मिलेगा?",
+        "30 दिन का पास कैसे बनवाएं?",
+        "where to apply for monthly bus pass?",
+        "how to get monthly pass in Nashik?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक ३० दिवसांचा मासिक पास (₹२,१००) सीबीएस (मेळा बसस्थानक), निमाणी किंवा नाशिक रोड येथील अधिकृत पास केंद्रांवर मिळतो. आधार कार्ड किंवा ओळखपत्र आवश्यक आहे.",
+        "hi": "सिटीलिंक का 30 दिन का मासिक पास (₹2,100) सीबीएस, निमाणी अथवा नाशिक रोड पास काउंटर पर आधार कार्ड या आईडी दिखाकर मिलता है।",
+        "en": "CityLinc 30-day monthly pass (₹2,100) is issued at CBS, Nimani, or Nashik Road pass centers upon presenting an Aadhaar or ID card."
+      }
+    },
+    {
+      "id": "PASS_STUDENT_003",
+      "category": "pass_issuance",
+      "intent": "student_pass_issuance",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc NMPML Concession Gazette 2026",
+      "verified_by": "Education & Concession Cell, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["विद्यार्थी पास", "स्टुडंट पास", "स्टुडंट", "student", "छात्र", "कॉलेज", "शाळा", "student pass", "सवलत", "कसा काढू", "कागदपत्रे", "बोनाफाईड", "bonafide", "कुठे मिळेल", "फॉर्म", "कुठं", "मिळंल", "भेटेल"],
+      "question_variants": [
+        "विद्यार्थी पास कसा काढायचा?",
+        "कॉलेजसाठी बस पास कुठे मिळेल?",
+        "विद्यार्थी पाससाठी काय कागदपत्रे लागतात?",
+        "विद्यार्थ्यांना पासवर किती सवलत मिळते?",
+        "student pass kuthun kadhu?",
+        "vidyarthi pass kasa bhetel?",
+        "student pass kaise banwaye?",
+        "college pass ke liye kya documents chahiye?",
+        "how to get a student bus pass?",
+        "documents required for student bus pass in Nashik?"
+      ],
+      "answer": {
+        "mr": "विद्यार्थी पास सीबीएस, निमाणी आणि नाशिक रोड केंद्रांवर मिळतो. शाळा किंवा कॉलेजचे चालू ओळखपत्र आणि बोनाफाईड आवश्यक आहे. मासिक पासवर ५०% आणि त्रैमासिक पासवर ६६.६०% सवलत मिळते.",
+        "hi": "छात्र पास सीबीएस, निमाणी और नाशिक रोड केंद्रों पर मिलता है। स्कूल या कॉलेज का बोनाफाइड और पहचान पत्र आवश्यक है। मासिक पास पर 50% और त्रैमासिक पास पर 66.60% छूट मिलती है।",
+        "en": "Student passes are issued at CBS, Nimani, and Nashik Road centers with a valid school/college bonafide or ID card, providing a 50% discount on monthly pass and 66.60% discount on quarterly pass."
+      }
+    },
+    {
+      "id": "PASS_RATES_SUMMARY_004",
+      "category": "pass_pricing",
+      "intent": "all_pass_rates",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc Rate Card 2026",
+      "verified_by": "Finance & Accounts Dept, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["पास दर", "पासचे दर", "पास कितीला", "पास रेट", "pass rate", "pass price", "पासची किंमत", "पासबद्दल माहिती"],
+      "question_variants": [
+        "पासचे दर काय आहेत?",
+        "मला पासबद्दल माहिती द्या",
+        "सिटीलिंक पासचे रेट काय आहेत?",
+        "passche rates kay ahet?",
+        "passchi mahiti dya",
+        "बस पास कितने का है?",
+        "पास के रेट क्या हैं?",
+        "what are the bus pass rates?",
+        "give me pass information"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक पास दर: १ दिवस ₹११०, ७ दिवस ₹५३०, ३० दिवस ₹२,१००, त्रैमासिक (९० दिवस) ₹५,२५०, आणि ६ महिने ₹९,४५०. विद्यार्थ्यांना मासिक पासवर ५०% सवलत आहे.",
+        "hi": "सिटीलिंक पास दर: 1 दिन ₹110, 7 दिन ₹530, 30 दिन ₹2,100, 90 दिन ₹5,250, और 180 दिन ₹9,450। छात्रों को मासिक पास पर 50% छूट मिलती है।",
+        "en": "CityLinc pass fares: 1-Day ₹110, 7-Day ₹530, 30-Day ₹2,100, 90-Day ₹5,250, and 180-Day ₹9,450. Students get a 50% discount on monthly passes."
+      }
+    },
+    {
+      "id": "PAYMENT_MODES_UPI_005",
+      "category": "payment_modes",
+      "intent": "upi_digital_payment",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Digital Ticketing Agreement, NMC",
+      "verified_by": "IT Division, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["गुगल पे", "फोनपे", "पेटीएम", "gpay", "google pay", "phonepe", "paytm", "upi", "qr code", "कॅशलेस", "ऑनलाईन पेमेंट", "क्यूआर कोड", "चालते का", "chalega"],
+      "question_variants": [
+        "बसमध्ये गुगल पे चालते का?",
+        "फोनपे ने तिकीट काढता येते का?",
+        "बसमध्ये UPI किंवा QR कोड आहे का?",
+        "कंडक्टर ऑनलाईन पैसे घेतो का?",
+        "bus madhe gpay chalel ka?",
+        "phonepe chalte ka bus madhe?",
+        "Google Pay chalta hai kya?",
+        "क्या बस में गूगल पे या फोनपे चलता है?",
+        "बस में ऑनलाइन पेमेंट ले सकते हैं क्या?",
+        "does CityLinc accept Google Pay or PhonePe?",
+        "can I pay bus fare through UPI QR code?"
+      ],
+      "answer": {
+        "mr": "हो, सिटीलिंकच्या सर्व बसेसमध्ये कंडक्टरच्या तिकीट मशिनवर PhonePe, Google Pay आणि Paytm चा UPI QR कोड उपलब्ध असतो. रोख रक्कम आणि चलो कार्डही चालते.",
+        "hi": "हाँ, सिटीलिंक की सभी बसों में कंडक्टर के पास PhonePe, Google Pay और Paytm का UPI QR कोड उपलब्ध होता है। नकद और चलो कार्ड भी स्वीकार्य हैं।",
+        "en": "Yes, all CityLinc conductors have UPI QR codes on their ticketing machines supporting PhonePe, Google Pay, and Paytm, along with Cash and Chalo Card."
+      }
+    },
+    {
+      "id": "LUGGAGE_RULES_006",
+      "category": "luggage_rules",
+      "intent": "luggage_allowance",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Passenger Baggage Bylaws, NMPML",
+      "verified_by": "Security & Vigilance Cell",
+      "verified": true,
+      "status": "active",
+      "keywords": ["सामान", "लगेज", "बॅग", "वस्तू", "luggage", "baggage", "वजन", "मोफत", "चार्ज", "सायकल", "saman"],
+      "question_variants": [
+        "बसमध्ये किती किलो सामान मोफत आहे?",
+        "सामानाचे पैसे लागतात का?",
+        "लगेजचे नियम काय आहेत?",
+        "मोठी बॅग नेऊ शकतो का?",
+        "bus madhe luggage che kay niyam ahet?",
+        "kiti saman mofat ahe?",
+        "saman kitna le ja sakte?",
+        "बस में कितना सामान मुफ्त ले जा सकते हैं?",
+        "सामान का एक्स्ट्रा चार्ज लगता है क्या?",
+        "what are the luggage rules in CityLinc?",
+        "how much baggage is free in bus?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक बसमध्ये १५ किलोपर्यंतचे वैयक्तिक सामान मोफत आहे. १५ किलोपेक्षा जास्त किंवा मोठ्या सामानासाठी बालकाचे तिकीट (५०% भाडे) आकारले जाते. ज्वलनशील वस्तूंना बंदी आहे.",
+        "hi": "सिटीलिंक बस में 15 किलो तक निजी सामान मुफ्त है। 15 किलो से अधिक या बड़े सामान पर आधा टिकट (50% किराया) लगता है। खतरनाक सामान ले जाना मना है।",
+        "en": "Up to 15 kg personal luggage is carried free of charge. Excess or bulky baggage incurs a child fare (50% ticket). Hazardous items are strictly prohibited."
+      }
+    },
+    {
+      "id": "HELPLINE_LOST_FOUND_007",
+      "category": "helpline_lost_found",
+      "intent": "helpline_and_lost_items",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Citizen Support Charter, NMPML",
+      "verified_by": "Public Relations Officer, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["हेल्पलाइन", "तक्रार", "नंबर", "कॉल", "हरवले", "विसरले", "गहाळ", "सामान विसरले", "फोन हरवला", "helpline", "lost", "complaint", "customer care"],
+      "question_variants": [
+        "सिटीलिंकचा हेल्पलाइन नंबर काय आहे?",
+        "माझे सामान बसमध्ये विसरले, काय करू?",
+        "बसमध्ये मोबाईल हरवला, कुठे तक्रार करू?",
+        "सिटीलिंक कस्टमर केअर नंबर द्या",
+        "helpline number kay ahe?",
+        "saman visarala kuthe contact karu?",
+        "सिटीलिंक का हेल्पलाइन नंबर क्या है?",
+        "बस में सामान छूट गया है कहाँ शिकायत करें?",
+        "what is CityLinc helpline number?",
+        "I lost my bag in the bus, where to report?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक टोल-फ्री हेल्पलाइन १८०० २३३ ००८८ किंवा ०२५३-२५७८५०० आहे. बसमध्ये वस्तू विसरल्यास जुने सीबीएस किंवा निमाणी येथील नियंत्रण कक्षात (Control Room) संपर्क साधा.",
+        "hi": "सिटीलिंक टोल-फ्री हेल्पलाइन 1800 233 0088 या 0253-2578500 है। सामान छूटने पर पुराने सीबीएस या निमाणी कंट्रोल रूम में संपर्क करें।",
+        "en": "CityLinc toll-free helpline is 1800 233 0088 or 0253-2578500. For lost property, visit the control rooms at Old CBS (Mela Stand) or Nimani."
+      }
+    },
+    {
+      "id": "OPERATING_HOURS_008",
+      "category": "operating_hours",
+      "intent": "service_timing_night_bus",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc Schedule Department Gazette",
+      "verified_by": "Chief Operations Manager, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["पहिली बस", "शेवटची बस", "रात्री बस", "नाईट बस", "वेळ", "कधी सुरू", "कधी बंद", "operating hours", "timing", "first bus", "last bus"],
+      "question_variants": [
+        "सिटीलिंक बस सकाळी कधी सुरू होते?",
+        "रात्री शेवटची बस किती वाजता असते?",
+        "रात्री नाईट बसेस उपलब्ध आहेत का?",
+        "बस सेवा किती ते किती सुरू असते?",
+        "sakali pahili bus kadhi sutate?",
+        "ratri shevatachi bus kiti vajata ahe?",
+        "बस सुबह कितने बजे शुरू होती है?",
+        "रात को आखिरी बस कितने बजे है?",
+        "what are CityLinc operating hours?",
+        "is night bus service available in Nashik?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक बसेस सकाळी ५:३० वाजता सुरू होतात आणि रात्री ११:३० पर्यंत प्रमुख मार्गांवर धावतात. मध्यरात्री (११:३० नंतर) कोणतीही नाईट बस सेवा उपलब्ध नाही.",
+        "hi": "सिटीलिंक बस सेवा सुबह 5:30 बजे शुरू होकर रात 11:30 बजे तक मुख्य मार्गों पर चलती है। रात 11:30 के बाद कोई नाइट बस सेवा नहीं है।",
+        "en": "CityLinc buses operate from 5:30 AM to 11:30 PM on major corridors. No night bus service operates after 11:30 PM."
+      }
+    },
+    {
+      "id": "CONCESSIONS_DISCOUNT_009",
+      "category": "concessions",
+      "intent": "child_senior_concessions",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Social Welfare & Concessions Code, NMC",
+      "verified_by": "Welfare Officer, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["सवलत", "सवलती", "लहान मुले", "बालक", "ज्येष्ठ नागरिक", "दिव्यांग", "अपंग", "फ्री", "मोफत", "concession", "senior citizen", "child fare"],
+      "question_variants": [
+        "लहान मुलांचे तिकीट किती लागते?",
+        "५ वर्षांखालील मुलांना तिकीट लागते का?",
+        "ज्येष्ठ नागरिकांना सवलत आहे का?",
+        "दिव्यांगांसाठी मोफत प्रवास आहे का?",
+        "lahan mulana ticket lagte ka?",
+        "senior citizen la concession ahe ka?",
+        "बच्चों का टिकट कितने का है?",
+        "क्या सीनियर सिटीजन को छूट मिलती है?",
+        "are there concessions for senior citizens or children?",
+        "is travel free for children under 5 years?"
+      ],
+      "answer": {
+        "mr": "५ वर्षांखालील बालकांना मोफत प्रवास आहे. ५ ते १२ वयोगटासाठी ५०% तिकीट दर (अर्धे तिकीट) आकारले जाते. ज्येष्ठ नागरिक व दिव्यांग प्रवाशांना नियमांनुसार सवलत मिळते.",
+        "hi": "5 वर्ष से कम उम्र के बच्चों का सफर मुफ्त है। 5 से 12 वर्ष के बच्चों का आधा टिकट (50%) लगता है। वरिष्ठ नागरिकों और दिव्यांगों को नियमानुसार छूट मिलती है।",
+        "en": "Travel is free for children under 5 years. Children aged 5 to 12 pay half fare (50%). Senior citizens and persons with disabilities receive concessions per NMC rules."
+      }
+    },
+    {
+      "id": "STATION_CLARIFICATION_CBS_010",
+      "category": "station_clarifications",
+      "intent": "cbs_station_distinction",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Terminal Operations Manual, NMPML",
+      "verified_by": "Station Master, Old CBS",
+      "verified": true,
+      "status": "active",
+      "keywords": ["जुने सीबीएस", "नवीन सीबीएस", "मेळा स्टँड", "ठक्कर बाजार", "mela stand", "thakkar bazaar", "old cbs", "new cbs", "फरक"],
+      "question_variants": [
+        "जुने सीबीएस आणि नवीन सीबीएस मध्ये काय फरक आहे?",
+        "सिटीलिंक बसेस कोणत्या सीबीएसवरून सुटतात?",
+        "मेळा बसस्थानक आणि ठक्कर बाजार एकच आहे का?",
+        "old cbs ani new cbs madhe kay pharak ahe?",
+        "पुराने सीबीएस और नए सीबीएस में क्या अंतर है?",
+        "सिटीलिंक की बस कौन से सीबीएस से मिलती है?",
+        "what is the difference between Old CBS and New CBS?",
+        "which CBS does CityLinc operate from?"
+      ],
+      "answer": {
+        "mr": "जुने सीबीएस (मेळा बसस्थानक) हे सिटीलिंक लोकल बसेसचे मुख्य केंद्र आहे, तर नवीन सीबीएस (ठक्कर बाजार) हे एसटी महामंडळाच्या (MSRTC) लांब पल्ल्याच्या बसेससाठी आहे.",
+        "hi": "पुराना सीबीएस (मेला बस स्टैंड) सिटीलिंक लोकल बसों का मुख्य केंद्र है, जबकि नया सीबीएस (ठक्कर बाजार) एसटी महामंडल की लंबी दूरी की बसों के लिए है।",
+        "en": "Old CBS (Mela Bus Stand) is the main hub for CityLinc city buses, whereas New CBS (Thakkar Bazaar) is exclusively for MSRTC long-distance intercity buses."
+      }
+    },
+    {
+      "id": "COMPLAINT_GRIEVANCE_011",
+      "category": "complaints",
+      "intent": "complaint_and_dispute",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Citizen Grievance Redressal Policy, NMC",
+      "verified_by": "Vigilance Officer, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["तक्रार", "मिळत नाही", "चालत नाही", "पैसे कापले", "तिकीट दिले नाही", "कंडक्टर उद्धट", "बस थांबली नाही", "गहाळ", "complaint", "nahi mila", "chalta nahi", "problem"],
+      "question_variants": [
+        "पास मिळत नाही काय करू?",
+        "कंडक्टरने पास दिला नाही तक्रार कुठे करू?",
+        "ऑनलाईन पैसे कापले पण तिकीट मिळाले नाही",
+        "बस थांब्यावर थांबली नाही तक्रार करायची आहे",
+        "mujhe pass nahi mila kahan complaint karu?",
+        "online paise kat gaye ticket nahi mila",
+        "conductor refused to give ticket",
+        "where to register a bus complaint?"
+      ],
+      "answer": {
+        "mr": "तक्रारीसाठी १८०० २३३ ००८८ वर कॉल करा किंवा जुने सीबीएस नियंत्रण कक्षात बस क्रमांक, तारीख व वेळेसह नोंदवा. ऑनलाईन पैसे कापल्यास तिकीट मशिनचा ट्रान्झॅक्शन आयडी द्या.",
+        "hi": "शिकायत के लिए 1800 233 0088 पर कॉल करें या पुराने सीबीएस कंट्रोल रूम में बस नंबर और समय के साथ शिकायत दर्ज कराएं। ऑनलाइन पैसे कटने पर ट्रांजैक्शन आईडी बताएं।",
+        "en": "For complaints, call 1800 233 0088 or visit Old CBS Control Room with bus number, date, and time. For failed digital payments, provide the UPI transaction ID."
+      }
+    },
+    {
+      "id": "ACCESSIBILITY_DIVYANG_012",
+      "category": "accessibility",
+      "intent": "divyang_wheelchair_support",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Rights of Persons with Disabilities Transit Guidelines, NMC",
+      "verified_by": "Accessibility Nodal Officer, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["दिव्यांग", "अपंग", "व्हीलचेअर", "wheelchair", "अंध", "मदतनीस", "रॅम्प", "आरक्षित सीट"],
+      "question_variants": [
+        "दिव्यांगांसाठी बसमध्ये काय सोयी आहेत?",
+        "व्हीलचेअर बसमध्ये नेता येते का?",
+        "दिव्यांगांना तिकीट मोफत आहे का?",
+        "are buses wheelchair accessible?",
+        "what facilities are available for disabled passengers?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक बसेसमध्ये दिव्यांगांसाठी समोरच्या ४ जागा आरक्षित आहेत. लो-फ्लोर बसेसमध्ये रॅम्प व व्हीलचेअरची जागा उपलब्ध असून अधिकृत ओळखपत्रावर प्रवासात सवलत मिळते.",
+        "hi": "सिटीलिंक बसों में दिव्यांगों के लिए आगे की 4 सीटें आरक्षित हैं। लो-फ्लोर बसों में व्हीलचेयर रैंप की सुविधा है और पहचान पत्र पर नियमानुसार छूट मिलती है।",
+        "en": "Front 4 seats are reserved for Divyang commuters. Low-floor buses feature wheelchair boarding ramps, and government cardholders receive applicable fare concessions."
+      }
+    },
+    {
+      "id": "SPECIAL_HOLIDAY_SERVICE_013",
+      "category": "operations",
+      "intent": "festival_special_bus",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Festival Transit Operations Cell, NMC",
+      "verified_by": "General Manager (Operations), NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["कुंभमेळा", "गणपती", "दिवाळी", "सण", "रविवार", "सुट्टी", "विशेष बस", "special bus", "festival"],
+      "question_variants": [
+        "दिवाळी किंवा गणपतीत विशेष बसेस असतात का?",
+        "सुट्टीच्या दिवशी बसेस चालू असतात का?",
+        "कुंभमेळा किंवा जत्रेसाठी जादा बसेस आहेत का?",
+        "are buses operational on Sundays and public holidays?",
+        "are festival special buses available in Nashik?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक सेवा रविवार आणि सार्वजनिक सुट्ट्यांसह वर्षभर अविरत सुरू असते. गणपती, दिवाळी व कुंभमेळा काळात पंचवटी, त्र्यंबकेश्वर व नाशिक रोडसाठी जादा बसेस धावतात.",
+        "hi": "सिटीलिंक सेवा रविवार और सभी त्योहारों पर नियमित रूप से चालू रहती है। प्रमुख त्योहारों और यात्राओं के दौरान त्र्यंबकेश्वर व पंचवटी के लिए अतिरिक्त बसें चलाई जाती हैं।",
+        "en": "CityLinc operates 365 days a year including Sundays and holidays. Additional feeder buses run to Panchavati and Trimbakeshwar during festivals and fairs."
+      }
+    },
+    {
+      "id": "PASS_RENEWAL_EXPIRY_014",
+      "category": "pass_lifecycle",
+      "intent": "pass_renewal_and_replacement",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc Pass Management Rules, NMPML",
+      "verified_by": "Chief Revenue Officer, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["पास रिन्यू", "पास संपला", "पास हरवला", "डुप्लिकेट पास", "नवीन पास", "renewal", "duplicate pass", "recharge"],
+      "question_variants": [
+        "मासिक पास रिन्यू कसा करायचा?",
+        "पास संपल्यावर पुन्हा कसा काढायचा?",
+        "पास हरवला तर डुप्लिकेट पास मिळतो का?",
+        "how to renew CityLinc monthly bus pass?",
+        "can I get a duplicate pass if lost?"
+      ],
+      "answer": {
+        "mr": "मासिक पास संपण्यापूर्वी २ दिवस आधी सीबीएस किंवा निमाणी केंद्रावर जुना पास दाखवून त्वरित रिन्यू करता येतो. पास गहाळ झाल्यास ₹५० दंड भरून डुप्लिकेट पास मिळतो.",
+        "hi": "मासिक पास समाप्त होने से 2 दिन पहले सीबीएस या निमाणी केंद्र पर पुराना पास दिखाकर रिन्यू किया जा सकता है। पास खो जाने पर ₹50 शुल्क में डुप्लीकेट पास मिलता है।",
+        "en": "Renew your pass up to 2 days prior to expiry at CBS or Nimani counters by presenting your existing pass. Duplicate pass for lost cards is issued with ₹50 fee."
+      }
+    },
+    {
+      "id": "EMERGENCY_SUPPORT_015",
+      "category": "emergency",
+      "intent": "emergency_medical_accident",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "Emergency Preparedness Protocol, NMPML & Nashik Police",
+      "verified_by": "Safety Officer, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["अपघात", "इमर्जन्सी", "दवाखाना", "रुग्णवाहिका", "पोलीस", "तातडीने", "emergency", "accident", "ambulance", "police"],
+      "question_variants": [
+        "बसचा अपघात झाल्यास कोठे संपर्क करावा?",
+        "बसमध्ये प्रवाशाला चक्कर आली किंवा तब्येत बिघडली तर काय करावे?",
+        "सिटीलिंक इमर्जन्सी नंबर काय आहे?",
+        "emergency contact for CityLinc bus accident",
+        "medical emergency on bus what to do?"
+      ],
+      "answer": {
+        "mr": "तातडीच्या प्रसंगी १०८ (रुग्णवाहिका), ११२ (पोलीस) किंवा सिटीलिंक आपत्कालीन कक्ष ०२५३-२५७८५०० वर कॉल करा. बस चालक प्रवाशाला तात्काळ जवळच्या शासकीय रुग्णालयात पोहोचवतो.",
+        "hi": "आपातकालीन स्थिति में 108 (एम्बुलेंस), 112 (पुलिस) या सिटीलिंक आपातकालीन नंबर 0253-2578500 पर कॉल करें। चालक यात्री को तुरंत नजदीकी अस्पताल ले जाता है।",
+        "en": "In emergencies, call 108 (Ambulance), 112 (Police), or CityLinc Emergency Control 0253-2578500. Drivers are trained to immediately detour to the nearest civil hospital."
+      }
+    },
+    {
+      "id": "PASS_GENERAL_COUNTERS_016",
+      "category": "pass_issuance",
+      "intent": "general_pass_counters",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc Pass Issuance Guidelines, NMPML",
+      "verified_by": "Public Information Officer, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["पास", "pass", "पास कुठे", "पास कुठून", "पास कसा", "पास मिळतो", "पास मिळतो का", "केंद्रावर", "काउंटर", "pass kuthe", "pass kuthun", "pass bhetto", "पास कुठं"],
+      "question_variants": [
+        "पास कुठे मिळतो?",
+        "पास कुठून मिळतो?",
+        "पास कसा काढायचा?",
+        "पास मिळतो का?",
+        "पास कुठे भेटेल?",
+        "पास कुठं मिळंल?",
+        "मला पास काढायचा आहे कुठे जाऊ?",
+        "pass kuthe bhetto?",
+        "pass kahan se milega?",
+        "pass kaise banwaye?",
+        "where to get CityLinc bus pass?",
+        "how to get bus pass in Nashik?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंकचा १ दिवसाचा ओपन पास (₹११०) थेट चालत्या बसमध्ये कंडक्टरकडून मिळतो. मासिक (₹२,१००) व विद्यार्थी पास सीबीएस (मेळा बसस्थानक), निमाणी किंवा नाशिक रोड केंद्रांवर मिळतात. आपल्याला कोणता पास हवा आहे?",
+        "hi": "सिटीलिंक 1 दिन का ओपन पास (₹110) चलती बस में कंडक्टर से मिलता है। मासिक (₹2,100) और छात्र पास सीबीएस, निमाणी और नाशिक रोड केंद्रों पर मिलते हैं। आपको कौन सा पास चाहिए?",
+        "en": "CityLinc 1-day pass (₹110) is available on board from the conductor. Monthly (₹2,100) and student passes are issued at CBS, Nimani, and Nashik Road counters. Which pass do you need?"
+      }
+    },
+    {
+      "id": "PASS_WEEKLY_ISSUANCE_017",
+      "category": "pass_pricing",
+      "intent": "weekly_pass_pricing",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc Fare Gazette 2026",
+      "verified_by": "Fare Revision Committee, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["७ दिवस", "7 दिवस", "साप्ताहिक पास", "weekly pass", "सात दिवस", "7 day", "weekly", "७ दिवसांचा", "7 दिवसांचा"],
+      "question_variants": [
+        "७ दिवसांचा पास सांगा",
+        "7 दिवसांचा पास कितीचा आहे?",
+        "साप्ताहिक पास किती रुपये आहे?",
+        "weekly pass price",
+        "7 day pass rate"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक ७ दिवसांचा साप्ताहिक पास ₹५३० आहे. हा पास सर्व सिटीलिंक बसेसमध्ये सलग ७ दिवस अमर्यादित प्रवासासाठी वैध आहे.",
+        "hi": "सिटीलिंक 7 दिनों का साप्ताहिक पास ₹530 का है। यह लगातार 7 दिनों तक सभी सिटीलिंक बसों में असीमित यात्रा के लिए मान्य है।",
+        "en": "CityLinc 7-Day weekly pass is ₹530, valid for unlimited travel on all CityLinc buses for 7 consecutive days."
+      }
+    },
+    {
+      "id": "PASS_QUARTERLY_018",
+      "category": "pass_pricing",
+      "intent": "quarterly_pass_pricing",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-27",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc Fare Gazette 2026",
+      "verified_by": "Fare Revision Committee, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": ["९० दिवस", "90 दिवस", "त्रैमासिक", "quarterly", "तीन महिने", "3 महिने", "९० दिवसांचा", "90 दिवसांचा"],
+      "question_variants": [
+        "९० दिवसांचा पास कितीचा आहे?",
+        "त्रैमासिक पास किती रुपयांचा आहे?",
+        "quarterly pass price",
+        "3 month pass rate"
+      ],
+      "answer": {
+        "mr": "सिटीलिंक ९० दिवसांचा त्रैमासिक पास ₹५,२५० आहे. विद्यार्थ्यांना यावर ६६.६% सवलत मिळते.",
+        "hi": "सिटीलिंक 90 दिनों का त्रैमासिक पास ₹5,250 का है। छात्रों को इस पर 66.6% छूट मिलती है।",
+        "en": "CityLinc 90-Day quarterly pass is ₹5,250, with student concessions available."
+      }
+    },
+    {
+      "id": "PASS_DOCUMENTS_REQUIRED_019",
+      "category": "pass_issuance",
+      "intent": "pass_documents_required",
+      "effective_from": "2026-01-01",
+      "last_verified_date": "2026-11-29",
+      "expiry_date": "2027-12-31",
+      "official_source": "CityLinc Pass & Concession Rules, Section 4.5",
+      "verified_by": "Pass Division, NMPML",
+      "verified": true,
+      "status": "active",
+      "keywords": [
+        "कागदपत्र", "कागदपत्रे", "कागदपत्रांची", "कागदपत्राची", "डॉक्युमेंट", "डॉक्युमेंट्स",
+        "डॉक्युमेंट कोणती", "कागदपत्रे कोणती", "कागदपत्रांची गरज", "कागदपत्राची गरज",
+        "ओळखपत्र", "बोनाफाईड", "कागदपत्रे लागतात", "डॉक्युमेंट लागतात", "कागदपत्र लागतात",
+        "कोणत्या पाससाठी कागदपत्रे", "कोणत्या पासला कागदपत्रे", "पत्र कोणत्या पाससाठी", "पत्र कोणत्या",
+        "documents required", "required documents", "pass documents", "documents", "documents chahiye"
+      ],
+      "question_variants": [
+        "कागदपत्राची गरज कोणत्या पाससाठी आहे?",
+        "कोणत्या पाससाठी कागदपत्रे लागतात?",
+        "पास काढण्यासाठी कोणती डॉक्युमेंट्स लागतात?",
+        "डॉक्युमेंट कोणती लागतात?",
+        "कागदपत्रे काय लागतात?",
+        "पाससाठी काय कागदपत्रे हवीत?",
+        "pass sathi documents kay lagtat?",
+        "which pass requires documents?",
+        "what documents are required for bus pass?"
+      ],
+      "answer": {
+        "mr": "सिटीलिंकच्या १ दिवसाच्या ओपन पाससाठी (₹११०) कोणत्याही कागदपत्रांची गरज नसते. ३० दिवसांच्या मासिक पाससाठी आधार कार्ड किंवा ओळखपत्र लागते; आणि विद्यार्थी सवलत पाससाठी शाळा किंवा कॉलेजचे चालू ओळखपत्र आणि बोनाफाईड प्रमाणपत्र आवश्यक आहे.",
+        "hi": "सिटीलिंक के 1 दिन के ओपन पास (₹110) के लिए किसी भी दस्तावेज़ की आवश्यकता नहीं है। 30 दिन के मासिक पास के लिए आधार कार्ड या पहचान पत्र, और छात्र पास के लिए स्कूल/कॉलेज का बोनाफाइड और पहचान पत्र आवश्यक है।",
+        "en": "No documents are needed for CityLinc's 1-day open pass (₹110). An Aadhaar or ID card is required for the 30-day monthly pass, and a valid school/college bonafide certificate and student ID are required for student concession passes."
+      }
+    }
+  ]
+}

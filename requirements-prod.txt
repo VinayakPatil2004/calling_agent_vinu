@@ -1,0 +1,6 @@
+# ==============================================================================
+# CityLinc Calling Agent — Production Deployment Requirements
+# ==============================================================================
+-r requirements-base.txt
+-r requirements-webrtc.txt
+-r requirements-redis.txt

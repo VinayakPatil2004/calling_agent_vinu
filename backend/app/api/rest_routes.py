@@ -1,7 +1,11 @@
 """
 REST API routes for status, testing STT, TTS, and text chat.
 """
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+import os
+import hmac
+import logging
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Request, Security, Depends, status
+from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from backend.app.core.config import settings
@@ -13,6 +17,48 @@ from backend.app.services.language_detector import language_detector
 from backend.app.orchestrator.conversation_manager import conversation_manager
 from backend.app.services.circuit_breaker import sarvam_circuit_breaker
 from backend.app.services.dynamic_tts_cache import dynamic_tts_cache
+from backend.app.services.hybrid_policy_engine import hybrid_policy_engine
+from backend.app.services.policy_broadcast import policy_broadcast_service
+
+logger = logging.getLogger("citylinc.api.admin")
+admin_key_header = APIKeyHeader(name="X-Admin-Key", auto_error=False)
+security_bearer = HTTPBearer(auto_error=False)
+
+def verify_policy_admin_auth(
+    request: Request,
+    x_admin_key: Optional[str] = Security(admin_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(security_bearer)
+) -> Dict[str, Any]:
+    """
+    Enforces constant-time administrative API key authentication for policy management.
+    Requires POLICY_ADMIN_API_KEY (>= 16 characters).
+    Rejects unauthorized access with HTTP 401.
+    """
+    configured_key = settings.POLICY_ADMIN_API_KEY or os.getenv("ADMIN_API_KEY", "")
+    if not configured_key or len(configured_key) < 16:
+        logger.error("[Security] Admin endpoint called but POLICY_ADMIN_API_KEY is not configured or < 16 chars.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Policy administrative access is unconfigured. Set a secure POLICY_ADMIN_API_KEY (>=16 chars)."
+        )
+
+    provided = x_admin_key or (bearer.credentials if bearer else None)
+    if not provided:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing administrative authorization header (X-Admin-Key or Authorization: Bearer <key> required)."
+        )
+
+    if not hmac.compare_digest(provided.encode("utf-8"), configured_key.encode("utf-8")):
+        client_ip = request.client.host if request.client else "unknown"
+        logger.warning(f"[SecurityAudit] Unauthorized policy admin attempt from IP={client_ip}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid administrative API key."
+        )
+
+    client_ip = request.client.host if request.client else "unknown"
+    return {"client_ip": client_ip, "authenticated": True}
 
 router = APIRouter(prefix="/api", tags=["API"])
 
@@ -77,12 +123,12 @@ async def get_credits_status():
     is_exhausted = quota_info["is_quota_exhausted"]
     has_key = settings.has_sarvam_key
 
-    if not has_key:
-        display_status = "no_key"
-        user_message = "SARVAM_API_KEY कॉन्फिगर केलेली नाही. मोफत Edge-TTS (मराठी) सक्रिय आहे."
-    elif is_exhausted:
+    if is_exhausted:
         display_status = "exhausted"
         user_message = "Sarvam क्रेडिट संपले आहे (HTTP 402). मोफत Google STT व Microsoft Edge-TTS (मराठी) स्वयंचलित सक्रिय झाले आहेत."
+    elif not has_key:
+        display_status = "no_key"
+        user_message = "SARVAM_API_KEY कॉन्फिगर केलेली नाही. मोफत Edge-TTS (मराठी) सक्रिय आहे."
     elif quota_info["state"] == "OPEN":
         display_status = "error"
         user_message = f"Sarvam सर्व्हिस तात्पुरती डाऊन आहे ({quota_info['last_error']}). मोफत Google STT व Edge-TTS सक्रिय आहेत."
@@ -165,4 +211,39 @@ async def chat(req: ChatRequest):
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/policies/reload")
+async def reload_policies_endpoint(
+    request: Request,
+    auth: Dict[str, Any] = Depends(verify_policy_admin_auth)
+):
+    """
+    Administrative authenticated endpoint to trigger atomic policy reload.
+    Propagates across all cluster workers via Redis Pub/Sub when configured.
+    """
+    client_ip = auth.get("client_ip", "unknown")
+    worker_pid = os.getpid()
+    logger.info(f"[SecurityAudit] Authenticated policy reload requested by IP={client_ip} on worker PID={worker_pid}")
+    result = await policy_broadcast_service.publish_reload(requested_by="admin_api", client_ip=client_ip)
+    return result
+
+
+@router.get("/policies/status")
+async def get_policies_status(
+    auth: Dict[str, Any] = Depends(verify_policy_admin_auth)
+):
+    """Authenticated endpoint returning policy snapshot generation, count, and cluster metadata."""
+    snap = hybrid_policy_engine.current_snapshot
+    health = policy_broadcast_service.get_health_status()
+    return {
+        "generation_id": snap.generation_id,
+        "policy_count": len(snap.policies),
+        "loaded_at": snap.loaded_at.isoformat(),
+        "is_immutable": True,
+        "worker_id": health["worker_id"],
+        "worker_pid": os.getpid(),
+        "broadcast_mode": "redis_cluster" if policy_broadcast_service.is_configured else "standalone_worker",
+        "broadcast_health": health
+    }
 

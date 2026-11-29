@@ -1,0 +1,7 @@
+# ==============================================================================
+# CityLinc Calling Agent — Optional WebRTC Media Stack
+# (Only needed on nodes hosting live WebRTC browser telephony streams)
+# ==============================================================================
+-r requirements-base.txt
+aiortc>=1.16.0
+av>=11.0.0

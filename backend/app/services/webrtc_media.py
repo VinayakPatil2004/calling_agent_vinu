@@ -1,9 +1,11 @@
+from __future__ import annotations
 """
 WebRTC Media Processing Pipeline for CityLinc Voice Agent.
 Handles incoming Opus media tracks, PyAV resampling (48kHz -> 16kHz PCM),
 server-side silence VAD, and outgoing 20ms frame clock with barge-in queue purging.
 """
 import asyncio
+import collections
 import fractions
 import io
 import logging
@@ -11,9 +13,33 @@ import math
 import struct
 import time
 import wave
-from typing import Callable, Optional, List
-import av
-from aiortc import MediaStreamTrack
+from typing import Callable, Optional, List, Deque
+try:
+    import av
+    from aiortc import MediaStreamTrack, AudioStreamTrack
+    HAS_WEBRTC_MEDIA = True
+except ImportError:
+    HAS_WEBRTC_MEDIA = False
+    class _MockAudioFrame:
+        def __init__(self, *args, **kwargs):
+            self.samples = 960
+            self.pts = 0
+            self.time_base = fractions.Fraction(1, 48000)
+    class _MockAudioResampler:
+        def __init__(self, *args, **kwargs):
+            pass
+        def resample(self, *args, **kwargs):
+            return []
+    class _MockAv:
+        AudioFrame = _MockAudioFrame
+        AudioResampler = _MockAudioResampler
+        def open(self, *args, **kwargs):
+            raise RuntimeError("PyAV/aiortc is not installed. WebRTC media processing unavailable.")
+    av = _MockAv()
+    class MediaStreamTrack:
+        kind = "audio"
+    class AudioStreamTrack(MediaStreamTrack):
+        pass
 
 logger = logging.getLogger("citylinc.webrtc.media")
 
@@ -42,7 +68,7 @@ def create_wav_bytes(pcm_16k_mono: bytes) -> bytes:
     return buf.getvalue()
 
 
-class CityLincAudioTrack(MediaStreamTrack):
+class CityLincAudioTrack(AudioStreamTrack):
     """
     Outbound WebRTC Audio Track.
     Paces audio frames at exact 20ms intervals (48,000 Hz, 960 samples per frame).
@@ -60,6 +86,30 @@ class CityLincAudioTrack(MediaStreamTrack):
         self._silence_pcm = bytes(self.samples_per_frame * 2)  # 16-bit signed zeros
         self._is_active = True
         self._active_utterance_id: Optional[str] = None
+        self._last_enqueued_at: float = 0.0
+
+    @property
+    def active_utterance_id(self) -> Optional[str]:
+        return self._active_utterance_id
+
+    @property
+    def is_playing(self) -> bool:
+        """Returns True if there are active audio frames in the queue."""
+        return not self._queue.empty()
+
+    @property
+    def queued_duration_seconds(self) -> float:
+        """Returns remaining queued audio duration in seconds."""
+        return self._queue.qsize() * 0.02
+
+    def is_queue_empty(self) -> bool:
+        return self._queue.empty()
+
+    def in_grace_period(self, grace_seconds: float = 1.2) -> bool:
+        """Returns True if audio frames were enqueued within the grace period."""
+        if self._last_enqueued_at <= 0.0:
+            return False
+        return (time.time() - self._last_enqueued_at) < grace_seconds
 
     async def recv(self) -> av.AudioFrame:
         """
@@ -77,18 +127,25 @@ class CityLincAudioTrack(MediaStreamTrack):
             # Generate 20ms silence frame (comfort noise / DTX)
             frame = av.AudioFrame(format="s16", layout="mono", samples=self.samples_per_frame)
             frame.planes[0].update(self._silence_pcm)
+            frame.sample_rate = self.sample_rate
+            frame.time_base = self._time_base
 
         frame.pts = self._timestamp
         frame.time_base = self._time_base
+        frame.sample_rate = self.sample_rate
         self._timestamp += self.samples_per_frame
         return frame
 
-    def flush(self) -> int:
+    def flush(self, force: bool = True) -> int:
         """
         Instant Barge-In Flush.
         Purges all pending audio frames from the queue within microseconds.
-        Returns the number of discarded frames.
+        If in initial grace period (< 1.2s from enqueue) and not forced, ignores flush to prevent self-barge-in from speaker echo.
         """
+        if not force and self.in_grace_period(1.2):
+            logger.info("CityLincAudioTrack: Preserving audio queue, inside 1.2s acoustic echo grace period.")
+            return 0
+
         discarded = 0
         while not self._queue.empty():
             try:
@@ -97,7 +154,8 @@ class CityLincAudioTrack(MediaStreamTrack):
             except asyncio.QueueEmpty:
                 break
         self._active_utterance_id = None
-        logger.info(f"CityLincAudioTrack flushed {discarded} pending frames ({discarded * 20}ms) on barge-in.")
+        if discarded > 0:
+            logger.info(f"CityLincAudioTrack flushed {discarded} pending frames ({discarded * 20}ms) on barge-in.")
         return discarded
 
     async def enqueue_audio_bytes(self, audio_bytes: bytes, utterance_id: Optional[str] = None):
@@ -139,6 +197,8 @@ class CityLincAudioTrack(MediaStreamTrack):
                                         samples=self.samples_per_frame
                                     )
                                     out_frame.planes[0].update(chunk)
+                                    out_frame.sample_rate = self.sample_rate
+                                    out_frame.time_base = self._time_base
                                     frames_to_send.append(out_frame)
 
                 # Send remaining samples with zero-padding if any
@@ -151,6 +211,8 @@ class CityLincAudioTrack(MediaStreamTrack):
                         samples=self.samples_per_frame
                     )
                     out_frame.planes[0].update(chunk)
+                    out_frame.sample_rate = self.sample_rate
+                    out_frame.time_base = self._time_base
                     frames_to_send.append(out_frame)
 
             except Exception as ex:
@@ -166,7 +228,8 @@ class CityLincAudioTrack(MediaStreamTrack):
                 if self._active_utterance_id != current_utterance and current_utterance is not None:
                     break  # Dropped midway due to barge-in
                 await self._queue.put(f)
-            logger.debug(f"Enqueued {len(frames)} frames ({len(frames)*20}ms audio) for utterance {current_utterance}")
+            self._last_enqueued_at = time.time()
+            logger.info(f"Enqueued {len(frames)} frames ({len(frames)*20}ms audio) for utterance {current_utterance}")
 
     def close(self):
         """Stops track and cleans up."""
@@ -177,7 +240,7 @@ class CityLincAudioTrack(MediaStreamTrack):
 class InboundAudioReceiver:
     """
     Listens to incoming browser microphone track (MediaStreamTrack),
-    resamples Opus frames to 16kHz mono PCM, applies energy-based VAD,
+    resamples Opus frames to 16kHz mono PCM, applies energy-based VAD with pre-roll protection,
     triggers barge-in upon speech detection, and packages complete utterances as WAV.
     """
 
@@ -186,10 +249,11 @@ class InboundAudioReceiver:
         track: MediaStreamTrack,
         on_speech_started: Optional[Callable[[], None]] = None,
         on_utterance_complete: Optional[Callable[[bytes], asyncio.Future]] = None,
-        speech_energy_threshold: float = 480.0,
-        silence_duration_ms: int = 400,
-        min_speech_duration_ms: int = 260,
-        max_utterance_seconds: float = 12.0
+        speech_energy_threshold: float = 240.0,
+        silence_duration_ms: int = 750,
+        min_speech_duration_ms: int = 80,
+        preroll_duration_ms: int = 350,
+        max_utterance_seconds: float = 14.0
     ):
         self.track = track
         self.on_speech_started = on_speech_started
@@ -198,6 +262,7 @@ class InboundAudioReceiver:
         self.silence_frames_needed = max(5, int(silence_duration_ms / 20))
         self.min_speech_frames = max(2, int(min_speech_duration_ms / 20))
         self.max_frames = int(max_utterance_seconds * 50)
+        self.preroll_frames = max(5, int(preroll_duration_ms / 20))
 
         self.resampler = av.AudioResampler(
             format="s16",
@@ -208,6 +273,8 @@ class InboundAudioReceiver:
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._pcm_buffer = bytearray()
+        self._preroll_buffer: Deque[bytes] = collections.deque(maxlen=self.preroll_frames)
+        self._candidate_speech_frames: List[bytes] = []
         self._is_speaking = False
         self._speech_frame_count = 0
         self._silence_frame_count = 0
@@ -261,53 +328,85 @@ class InboundAudioReceiver:
             logger.info("Inbound WebRTC audio receiver loop stopped.")
 
     async def _process_20ms_chunk(self, chunk: bytes):
-        """VAD State Machine processing for each 20ms chunk of 16kHz PCM."""
+        """VAD State Machine processing for each 20ms chunk of 16kHz PCM with pre-roll protection."""
         rms = calculate_pcm16_rms(chunk)
         is_speech_frame = rms > self.speech_energy_threshold
 
-        if is_speech_frame:
-            self._silence_frame_count = 0
-            self._speech_frame_count += 1
+        if not self._is_speaking:
+            if is_speech_frame:
+                self._speech_frame_count += 1
+                self._candidate_speech_frames.append(chunk)
 
-            if not self._is_speaking and self._speech_frame_count >= self.min_speech_frames:
-                # Speech onset detected!
-                self._is_speaking = True
-                logger.info(f"WebRTC VAD: User started speaking (RMS: {rms:.1f} > {self.speech_energy_threshold}).")
-                if self.on_speech_started:
-                    try:
-                        res = self.on_speech_started()
-                        if asyncio.iscoroutine(res):
-                            await res
-                    except Exception as ex:
-                        logger.error(f"Error in on_speech_started callback: {ex}")
+                if self._speech_frame_count >= self.min_speech_frames:
+                    # Speech onset verified!
+                    self._is_speaking = True
+                    preroll_count = len(self._preroll_buffer)
+                    candidate_count = len(self._candidate_speech_frames)
+                    logger.info(
+                        f"WebRTC VAD: User started speaking (RMS: {rms:.1f} > {self.speech_energy_threshold}). "
+                        f"Pre-pending {preroll_count} pre-roll frames ({preroll_count*20}ms) + {candidate_count} onset frames."
+                    )
+                    # 1. Prepend all pre-roll frames so soft initial consonants ('h', 's', 'k', etc.) are never cut off
+                    for pre in self._preroll_buffer:
+                        self._pcm_buffer.extend(pre)
+                    self._preroll_buffer.clear()
 
-            if self._is_speaking:
-                self._pcm_buffer.extend(chunk)
+                    # 2. Add all candidate speech frames collected during onset confirmation
+                    for cand in self._candidate_speech_frames:
+                        self._pcm_buffer.extend(cand)
+                    self._candidate_speech_frames.clear()
+
+                    if self.on_speech_started:
+                        try:
+                            res = self.on_speech_started()
+                            if asyncio.iscoroutine(res):
+                                await res
+                        except Exception as ex:
+                            logger.error(f"Error in on_speech_started callback: {ex}")
+            else:
+                # Silence while not speaking: maintain rolling pre-roll buffer
+                self._speech_frame_count = 0
+                self._candidate_speech_frames.clear()
+                self._preroll_buffer.append(chunk)
 
         else:
-            # Silence frame
-            if self._is_speaking:
-                self._pcm_buffer.extend(chunk)
-                self._silence_frame_count += 1
+            # We are actively recording speech!
+            self._pcm_buffer.extend(chunk)
 
-                # Check if silence threshold reached or max duration exceeded
+            if is_speech_frame:
+                self._silence_frame_count = 0
+            else:
+                self._silence_frame_count += 1
                 total_frames = len(self._pcm_buffer) // 640
+
+                # Check if silence hangover reached or max utterance length reached
                 if self._silence_frame_count >= self.silence_frames_needed or total_frames >= self.max_frames:
                     logger.info(
-                        f"WebRTC VAD: Utterance completed (duration: {total_frames * 20}ms, "
+                        f"WebRTC VAD: Utterance completed (total duration: {total_frames * 20}ms, "
                         f"silence frames: {self._silence_frame_count})."
                     )
-                    completed_pcm = bytes(self._pcm_buffer)
+
+                    # Trim trailing dead-air to at most 10 frames (200ms) for cleaner STT
+                    trailing_silence_bytes = self._silence_frame_count * 640
+                    keep_silence_bytes = min(10 * 640, trailing_silence_bytes)
+                    bytes_to_trim = max(0, trailing_silence_bytes - keep_silence_bytes)
+
+                    if bytes_to_trim > 0 and len(self._pcm_buffer) > bytes_to_trim:
+                        completed_pcm = bytes(self._pcm_buffer[:-bytes_to_trim])
+                    else:
+                        completed_pcm = bytes(self._pcm_buffer)
+
                     self._pcm_buffer.clear()
                     self._is_speaking = False
                     self._speech_frame_count = 0
                     self._silence_frame_count = 0
+                    self._candidate_speech_frames.clear()
+                    self._preroll_buffer.clear()
 
-                    # Convert to WAV and trigger callback only if speech exceeds minimum duration
-                    # and overall energy confirms it is not faint ambient noise
-                    if self.on_utterance_complete and len(completed_pcm) >= 640 * self.min_speech_frames:
+                    # Minimum length check (at least 3 frames of actual sound)
+                    if self.on_utterance_complete and len(completed_pcm) >= 640 * 3:
                         avg_rms = calculate_pcm16_rms(completed_pcm)
-                        if avg_rms >= self.speech_energy_threshold * 0.70:
+                        if avg_rms >= self.speech_energy_threshold * 0.60:
                             wav_bytes = create_wav_bytes(completed_pcm)
                             try:
                                 res = self.on_utterance_complete(wav_bytes)
@@ -316,8 +415,6 @@ class InboundAudioReceiver:
                             except Exception as ex:
                                 logger.error(f"Error in on_utterance_complete callback: {ex}")
                         else:
-                            logger.info(f"WebRTC VAD: Discarded low-energy background noise (avg RMS: {avg_rms:.1f} < {self.speech_energy_threshold * 0.70:.1f})")
+                            logger.info(f"WebRTC VAD: Discarded low-energy ambient sound (avg RMS: {avg_rms:.1f} < {self.speech_energy_threshold * 0.60:.1f})")
                     else:
-                        logger.info(f"WebRTC VAD: Discarded transient noise burst (frames: {len(completed_pcm)//640} < {self.min_speech_frames})")
-            else:
-                self._speech_frame_count = 0
+                        logger.info(f"WebRTC VAD: Discarded micro noise burst (frames: {len(completed_pcm)//640})")

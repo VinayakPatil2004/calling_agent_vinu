@@ -56,6 +56,18 @@ class DynamicTTSCache:
         except Exception as e:
             logger.warning(f"Could not scan disk cache directory: {e}")
 
+    def clear(self, memory_only: bool = False):
+        """Clears memory and optionally disk cache."""
+        self._memory_cache.clear()
+        if not memory_only:
+            try:
+                for f in self.cache_dir.glob("*"):
+                    if f.is_file():
+                        f.unlink()
+                self._stats["total_cached_files"] = 0
+            except Exception as e:
+                logger.warning(f"Error clearing disk cache: {e}")
+
     @staticmethod
     def normalize_text(text: str) -> str:
         """Normalizes text for deterministic cache key generation."""

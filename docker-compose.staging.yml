@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  citylinc-redis:
+    image: redis:7-alpine
+    container_name: citylinc-staging-redis
+    # Security: Zero host port exposure. Redis is accessible strictly over internal Docker network.
+    command: redis-server --requirepass "${REDIS_PASSWORD:?REDIS_PASSWORD environment variable must be set}" --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis_staging_data:/data
+    restart: unless-stopped
+    networks:
+      - citylinc-network
+
+  citylinc-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: citylinc-staging-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=staging
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@citylinc-redis:6379/0
+      - ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000
+      - POLICY_ADMIN_API_KEY=${POLICY_ADMIN_API_KEY:?POLICY_ADMIN_API_KEY environment variable must be set}
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    depends_on:
+      citylinc-redis:
+        condition: service_healthy
+    command: ["python", "-m", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+    restart: unless-stopped
+    networks:
+      - citylinc-network
+
+networks:
+  citylinc-network:
+    driver: bridge
+
+volumes:
+  redis_staging_data:

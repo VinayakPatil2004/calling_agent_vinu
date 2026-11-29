@@ -13,6 +13,8 @@ import io
 import struct
 import time
 import pytest
+aiortc = pytest.importorskip("aiortc")
+av = pytest.importorskip("av")
 from fastapi.testclient import TestClient
 from aiortc import RTCPeerConnection, RTCSessionDescription, AudioStreamTrack
 
@@ -277,3 +279,96 @@ async def test_webrtc_datachannel_control_messages():
     # Clean up
     await client_pc.close()
     client.post(f"/api/webrtc/close/{session_id}")
+
+
+@pytest.mark.asyncio
+async def test_inbound_audio_receiver_preroll_preservation():
+    """Verifies that pre-roll buffer prepends initial audio chunks to prevent onset truncation."""
+    from aiortc import AudioStreamTrack
+    from backend.app.services.webrtc_media import InboundAudioReceiver
+
+    class MockTrack(AudioStreamTrack):
+        kind = "audio"
+        def __init__(self):
+            super().__init__()
+            self._queue = asyncio.Queue()
+
+        async def recv(self):
+            return await self._queue.get()
+
+        def push_pcm(self, pcm_bytes, sample_rate=16000):
+            import av
+            num_samples = len(pcm_bytes) // 2
+            frame = av.AudioFrame(format="s16", layout="mono", samples=num_samples)
+            frame.planes[0].update(pcm_bytes)
+            frame.sample_rate = sample_rate
+            self._queue.put_nowait(frame)
+
+    mock_track = MockTrack()
+    completed_utterances = []
+
+    def on_utterance_complete(wav_bytes: bytes):
+        completed_utterances.append(wav_bytes)
+
+    receiver = InboundAudioReceiver(
+        track=mock_track,
+        on_utterance_complete=on_utterance_complete,
+        speech_energy_threshold=240.0,
+        silence_duration_ms=100,  # 5 frames
+        min_speech_duration_ms=40,  # 2 frames
+        preroll_duration_ms=200  # 10 frames
+    )
+    receiver.start()
+
+    # 1. Feed 4 quiet frames (below threshold: pre-roll)
+    quiet_frame = struct.pack("<320h", *([100] * 320))
+    for _ in range(4):
+        mock_track.push_pcm(quiet_frame)
+    await asyncio.sleep(0.02)
+
+    # 2. Feed 3 loud frames (above threshold: speech onset)
+    loud_frame = struct.pack("<320h", *([2500] * 320))
+    for _ in range(3):
+        mock_track.push_pcm(loud_frame)
+    await asyncio.sleep(0.02)
+
+    # 3. Feed 6 silence frames to trigger utterance completion
+    silent_frame = bytes(640)
+    for _ in range(6):
+        mock_track.push_pcm(silent_frame)
+    await asyncio.sleep(0.05)
+
+    assert len(completed_utterances) >= 1
+    wav_result = completed_utterances[0]
+    # Total samples should include the 4 pre-roll frames + 3 speech frames + trailing silence
+    # 4 + 3 = 7 frames = 140ms minimum plus trailing silence -> size should be > 7 * 640 + 44 bytes
+    assert len(wav_result) > 7 * 640
+    await receiver.stop()
+
+
+def test_greeting_and_acknowledgment_intents():
+    """Verifies that greetings in Marathi/English and affirmations are handled cleanly."""
+    from backend.app.services.conversation_context import context_engine
+
+    # Test Devanagari Hello
+    res_mr = context_engine.process_turn("test_sess_greet_1", "हॅलो", language="mr-IN")
+    assert res_mr["handled_deterministically"] is True
+    assert "सिटीलिंक" in res_mr["text"]
+    assert "नमस्कार" in res_mr["text"]
+
+    # Test English Hello
+    res_en = context_engine.process_turn("test_sess_greet_2", "Hello", language="en-IN")
+    assert res_en["handled_deterministically"] is True
+    assert "CityLinc" in res_en["text"]
+    assert "Hello" in res_en["text"]
+
+    # Test Marathi acknowledgment "हो"
+    res_ack = context_engine.process_turn("test_sess_ack_1", "हो.", language="mr-IN")
+    assert res_ack["handled_deterministically"] is True
+    assert "होय, सांगा" in res_ack["text"]
+
+    # Test Marathi negation "नाही"
+    res_neg = context_engine.process_turn("test_sess_neg_1", "नाही.", language="mr-IN")
+    assert res_neg["handled_deterministically"] is True
+    assert "काही अडचण नाही" in res_neg["text"]
+

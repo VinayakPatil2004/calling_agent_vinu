@@ -42,6 +42,19 @@ MOCK_WAV_BASE64 = _generate_valid_mock_wav_b64(0.2, 16000)
 
 
 @pytest.fixture(autouse=True)
+def reset_circuit_breaker_isolation():
+    """
+    Ensures complete circuit breaker isolation across tests.
+    Prevents tests that simulate 402 quota exhaustion from tripping
+    circuit breakers for downstream tests (e.g. STT MIME tests).
+    """
+    from backend.app.services.circuit_breaker import sarvam_circuit_breaker
+    sarvam_circuit_breaker.reset()
+    yield
+    sarvam_circuit_breaker.reset()
+
+
+@pytest.fixture(autouse=True)
 def isolated_test_db(tmp_path, monkeypatch):
     """
     Guarantees strict database isolation:
@@ -121,6 +134,10 @@ def mock_llm_client(monkeypatch):
             if m.get("role") == "user":
                 user_message = m.get("content", "")
                 break
+
+        from backend.app.services.conversation_context import context_engine
+        if user_message and not context_engine.is_transit_relevant(user_message):
+            return ""
 
         from backend.app.services.citylinc_knowledge import knowledge_service
         local_ans = knowledge_service.answer_query_locally(user_message, language=language_code)

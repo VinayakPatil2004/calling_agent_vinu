@@ -8,7 +8,12 @@ import asyncio
 import io
 import logging
 from typing import Optional, Dict, Any
-import av
+try:
+    import av
+    HAS_AV = True
+except ImportError:
+    HAS_AV = False
+    av = None
 
 logger = logging.getLogger("citylinc.free_stt")
 
@@ -25,6 +30,9 @@ def decode_audio_to_pcm16k(audio_bytes: bytes) -> Optional[bytes]:
     Decodes any audio container (WAV, WebM, Opus, MP4, MP3, OGG)
     and resamples to 16,000 Hz 16-bit mono PCM.
     """
+    if not HAS_AV or av is None:
+        logger.warning("PyAV library is not installed. Audio decoding unavailable.")
+        return None
     if not audio_bytes or len(audio_bytes) < 100:
         return None
     try:

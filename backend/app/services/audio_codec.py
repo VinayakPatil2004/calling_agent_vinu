@@ -157,3 +157,34 @@ def chunk_pcma(pcma_bytes: bytes, chunk_size: int = 320) -> List[bytes]:
         chunks.append(chunk)
     return chunks
 
+
+def chunk_pcm16(pcm_bytes: bytes, chunk_size: int = 640) -> List[bytes]:
+    """
+    Splits 16-bit linear PCM audio bytes into uniform chunks for streaming to Exotel/VoiceLink.
+    Exotel specifies chunk sizes must be multiples of 320 bytes (e.g. 640 bytes = 320 samples = 40ms @ 8kHz).
+    Pads the final chunk with linear PCM zero-silence (0x00).
+    """
+    if not pcm_bytes:
+        return []
+    chunks = []
+    total_len = len(pcm_bytes)
+    for i in range(0, total_len, chunk_size):
+        chunk = pcm_bytes[i:i + chunk_size]
+        if len(chunk) < chunk_size:
+            chunk = chunk + (b"\x00" * (chunk_size - len(chunk)))
+        chunks.append(chunk)
+    return chunks
+
+
+def calculate_pcm16_rms(pcm_bytes: bytes) -> float:
+    """Calculates RMS energy of 16-bit signed integer mono PCM bytes."""
+    count = len(pcm_bytes) // 2
+    if count == 0:
+        return 0.0
+    try:
+        shorts = struct.unpack(f"<{count}h", pcm_bytes)
+        sum_sq = sum(s * s for s in shorts)
+        return (sum_sq / count) ** 0.5
+    except Exception:
+        return 0.0
+

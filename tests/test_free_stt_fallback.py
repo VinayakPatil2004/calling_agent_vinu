@@ -4,6 +4,7 @@ Verifies Sarvam Saaras -> Google Free STT cascading under quota exhaustion (HTTP
 """
 from unittest.mock import AsyncMock, patch, MagicMock
 import pytest
+speech_recognition = pytest.importorskip("speech_recognition")
 
 from backend.app.services.free_stt_service import FreeSTTService, free_stt_service
 from backend.app.integrations.sarvam.stt import SarvamSTTClient

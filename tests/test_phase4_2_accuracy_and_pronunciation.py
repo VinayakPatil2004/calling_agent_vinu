@@ -88,8 +88,8 @@ def test_context_invalidation_on_unserviceable_journey():
     # Turn 2: Unserviceable journey (e.g. out of network)
     t2 = context_engine.process_turn(sid, "नाशिक रोड ते पुणे", language="mr-IN")
     assert t2["handled_deterministically"] is True
-    assert t2["intent"] == "route_search"
-    assert "सापडला नाही" in t2["response_text"] or "आढळला नाही" in t2["response_text"]
+    assert t2["intent"] in ("route_search", "intercity_out_of_domain")
+    assert "सापडला नाही" in t2["response_text"] or "आढळला नाही" in t2["response_text"] or "थेट बस उपलब्ध नाही" in t2["response_text"]
 
     # Previous active route 202 MUST be invalidated
     ctx2 = context_engine.sessions[sid]

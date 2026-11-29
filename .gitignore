@@ -41,6 +41,7 @@ data/live_debug/*
 *.swo
 scratch/
 tests/scratch_*.wav
+*.zip
 
 # ==============================================================================
 # IDE & OS files

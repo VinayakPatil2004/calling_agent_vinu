@@ -5,6 +5,7 @@ Verifies Sarvam -> Edge-TTS -> Static Chimes failover chain.
 import base64
 from unittest.mock import AsyncMock, patch, MagicMock
 import pytest
+edge_tts = pytest.importorskip("edge_tts")
 
 from backend.app.services.edge_tts_service import EdgeTTSService, edge_tts_service
 from backend.app.integrations.sarvam.tts import SarvamTTSClient
@@ -30,6 +31,9 @@ async def test_edge_tts_service_mocked_synthesis():
 @pytest.mark.asyncio
 async def test_sarvam_tts_cascades_to_edge_tts_when_circuit_open():
     """Verifies that when Sarvam is quota-exhausted (circuit OPEN), Edge-TTS is called."""
+    from backend.app.services.dynamic_tts_cache import dynamic_tts_cache
+    dynamic_tts_cache.clear()
+
     client = SarvamTTSClient(api_key="valid_dummy_key_12345")
 
     dummy_edge_audio = b"edge_mp3_bytes_12345678901234567890" + b"\x00" * 200

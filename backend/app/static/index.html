@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CityLinc Nashik — Multilingual Voice Agent</title>
-  <link rel="stylesheet" href="/static/style.css?v=4.2">
+  <link rel="stylesheet" href="/static/style.css?v=4.5.0">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -29,8 +29,10 @@
         <button id="tab-voice" class="view-tab active" data-view="voice">🎙️ Voice Assistant</button>
         <button id="tab-dual" class="view-tab" data-view="dual">🧭 Dual View</button>
         <button id="tab-map" class="view-tab" data-view="map">🗺️ Nashik Map</button>
+        <button id="tab-supervisor" class="view-tab" data-view="supervisor">🛡️ AI Supervisor & Review <span id="pending-counter-badge" class="badge-count" style="display:none;">0</span></button>
       </nav>
       <div class="header-badges">
+        <div id="phone-badge" class="badge badge-neutral" title="Live Mobile Phone Call Monitor">📞 Phone: Idle</div>
         <div id="credit-badge" class="badge badge-online" title="Sarvam STT/TTS Credit Status">Credits: Active</div>
         <div id="cache-badge" class="badge badge-neutral" title="TTS Cache Savings">⚡ Cache: 0 Hits</div>
         <div id="ws-badge" class="badge badge-offline">Connecting...</div>
@@ -119,6 +121,12 @@
               <option value="mr-IN">मराठी (mr-IN)</option>
               <option value="hi-IN">हिंदी (hi-IN)</option>
               <option value="en-IN">English (en-IN)</option>
+            </select>
+          </div>
+          <div class="setting-item">
+            <label for="mic-select">Microphone:</label>
+            <select id="mic-select" class="form-select">
+              <option value="default" selected>Default Microphone</option>
             </select>
           </div>
           <div class="barge-in-badge" title="Barge-in allows you to speak over the assistant at any time to interrupt it">
@@ -240,6 +248,56 @@
           </div>
         </div>
       </section>
+
+      <!-- Center / Full Width Column: AI Supervisor & Self-Learning Panel -->
+      <section id="supervisor-section" class="supervisor-card" style="display: none;">
+        <div class="supervisor-header">
+          <div>
+            <h3>🛡️ AI Quality Auditor & Self-Learning Approval Dashboard</h3>
+            <p class="subtitle">प्रत्येक फोन कॉलचे AI विश्लेषण, चुकांची दुरुस्ती, आणि १-क्लिक मानवी संमती (Human-in-the-Loop Zero-Risk Gate)</p>
+          </div>
+          <div class="supervisor-actions">
+            <button id="btn-refresh-supervisor" class="btn btn-action">🔄 Refresh Data</button>
+          </div>
+        </div>
+
+        <div class="supervisor-grid">
+          <!-- Left Card: Pending AI Mined Corrections (Waiting for Approval) -->
+          <div class="supervisor-subcard">
+            <div class="subcard-header">
+              <h4>📋 AI ने शोधलेल्या नवीन सुधारणा (Pending Approval)</h4>
+              <span id="pending-count-label" class="pill pill-busy">0 Pending</span>
+            </div>
+            <p class="subcard-desc">कॉल ऐकून AI ने सुचवलेल्या सुधारणा. जोपर्यंत तुम्ही [Approve] करत नाही, तोपर्यंत सिस्टीम हे शिकत नाही.</p>
+            <div id="pending-corrections-list" class="corrections-list">
+              <div class="empty-state">कोणतीही पेंडिंग सुधारणा नाही. सर्व सुरक्षित आहे!</div>
+            </div>
+          </div>
+
+          <!-- Right Card: Recent Call AI Quality Evaluations (Auditor) -->
+          <div class="supervisor-subcard">
+            <div class="subcard-header">
+              <h4>📊 कॉल गुणवत्ता आणि AI ऑडिट (Recent Call Evaluations)</h4>
+              <span id="eval-count-label" class="pill pill-neutral">0 Evaluated</span>
+            </div>
+            <p class="subcard-desc">LLM-as-a-Judge द्वारे तपासलेले अलीकडील फोन कॉल्स, समाधान स्कोअर व विश्लेषण.</p>
+            <div id="call-evaluations-list" class="evaluations-list">
+              <div class="empty-state">अजून कोणतेही कॉल ऑडिट उपलब्ध नाही.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Card: Active Production Learned Rules -->
+        <div class="supervisor-subcard full-width" style="margin-top: 16px;">
+          <div class="subcard-header">
+            <h4>⚡ सध्या लाईव्ह असलेले मंजूर नियम (Active Approved Knowledge)</h4>
+            <span id="approved-count-label" class="pill pill-online">0 Active</span>
+          </div>
+          <div id="approved-corrections-list" class="approved-list">
+            <div class="empty-state">सध्या ॲप्रूव्ह केलेले कोणतेही नियम नाहीत.</div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Footer -->
@@ -254,7 +312,7 @@
   <!-- Leaflet & MarkerCluster JS Scripts -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-  <script src="/static/app.js?v=4.4.5"></script>
+  <script src="/static/app.js?v=4.5.0"></script>
 </body>
 </html>
 

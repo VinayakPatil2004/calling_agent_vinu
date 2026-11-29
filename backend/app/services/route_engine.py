@@ -18,17 +18,18 @@ import logging
 from typing import Dict, List, Optional, Any, Set, Tuple
 from pydantic import BaseModel, Field
 
-from backend.app.services.citylinc_knowledge import knowledge_service, LOCATION_ALIASES, DEVANAGARI_DIGITS
+from backend.app.services.citylinc_knowledge import knowledge_service, LOCATION_ALIASES, DEVANAGARI_DIGITS, normalize_transit_acronyms
 from backend.app.services.location_service import location_service
+from backend.app.services.stops_registry import stops_registry
 from backend.app.services.transit_graph import transit_graph, format_minutes_to_time, parse_time_to_minutes
 from backend.app.services.fare_service import fare_service
 
 logger = logging.getLogger("citylinc.route_engine")
 
 
-# Common suffixes in Marathi and Hindi to strip from place tokens
+# Common suffixes in Marathi and Hindi to strip from place tokens (excluding lone single-letter consonants like 'स' or 'ना')
 DEV_AFFIXES = [
-    "वरून", "पासून", "पासुन", "हून", "कडून", "कडुन", "ला", "कडे", "पर्यंत", "स", "ना", "चे", "च्या",
+    "वरून", "पासून", "पासुन", "हून", "कडून", "कडुन", "ला", "कडे", "पर्यंत", "चे", "च्या",
     "से", "को", "तक", "के लिए"
 ]
 
@@ -85,6 +86,25 @@ MAJOR_INTERCHANGES = [
     }
 ]
 
+HUB_MR_MAP: Dict[str, str] = {
+    "CBS": "सीबीएस",
+    "Old CBS": "जुने सीबीएस",
+    "New CBS": "नवीन सीबीएस",
+    "Nimani": "निमाणी",
+    "Panchavati Karanja": "पंचवटी कारंजा",
+    "Panchavati": "पंचवटी",
+    "Dwarka Circle": "द्वारका चौक",
+    "Dwarka": "द्वारका",
+    "Satpur": "सातपूर",
+    "Satpur Bus Stand": "सातपूर बस स्थानक",
+    "Nashik Road": "नाशिक रोड",
+    "Nashik Road Depot": "नाशिक रोड डेपो",
+    "Raviwar Karanja": "रविवार कारंजा",
+    "Shalimar": "शालिमार",
+    "Mumbai Naka": "मुंबई नाका",
+    "Mahamarg": "महामार्ग"
+}
+
 
 def parse_natural_departure_time(text: str) -> Optional[int]:
     """
@@ -112,8 +132,8 @@ def parse_natural_departure_time(text: str) -> Optional[int]:
         if 0 <= h <= 23 and 0 <= m <= 59:
             return h * 60 + m
 
-    # Pattern B: H वाजता / H बजे / H am/pm
-    m_hr = re.search(r'(\d{1,2})\s*(?:वाजता|बजे|am|pm|o\x27clock)', t)
+    # Pattern B: H वाजता / H वाजेची / H बजे / H am/pm
+    m_hr = re.search(r'(\d{1,2})\s*(?:वाजता|वाजेची|वाजेचा|वाजेचे|वाजेला|वाजताची|बजे|am|pm|o\x27clock)', t)
     if not m_hr:
         m_hr = re.search(r'(?:at|around)\s*(\d{1,2})', t)
     if m_hr:
@@ -247,6 +267,8 @@ class ResolvedPlace(BaseModel):
     query_text: str
     canonical_name: str
     display_name: str
+    display_name_mr: Optional[str] = None
+    display_name_en: Optional[str] = None
     matched_station_ids: List[int]
     sample_stops: List[str]
     is_ambiguous: bool
@@ -288,10 +310,11 @@ class TransitRouteEngine:
                     self.station_token_map[tok].add(sid)
 
     def normalize_text(self, text: str) -> str:
-        """Converts Devanagari numerals and trims affixes."""
+        """Converts Devanagari numerals, normalizes transit acronyms, and trims affixes."""
         out = (text or "").strip()
         for d_char, a_digit in DEVANAGARI_DIGITS.items():
             out = out.replace(d_char, a_digit)
+        out = normalize_transit_acronyms(out)
         return out.lower().strip()
 
     def clean_place_token(self, place_text: str) -> str:
@@ -311,9 +334,23 @@ class TransitRouteEngine:
     def resolve_place(self, place_query: str) -> ResolvedPlace:
         """
         Resolves colloquial place names in Marathi, Hindi, or English to verified station IDs.
-        Handles aliases (e.g., 'सीबीएस', 'नासिक रोड', 'गंगापूर', 'तपोवन').
-        Prevents generic false matches (such as matching 'police station' when user says 'station').
+        Uses bilingual StopsRegistry with RapidFuzz for sub-millisecond precision,
+        with fallback to location aliases and token index.
         """
+        # 0. High-Speed Bilingual Stops Registry (Handles all 1,187 Marathi & English stops + landmarks + RapidFuzz)
+        reg_match = stops_registry.resolve(place_query)
+        if reg_match and reg_match.matched_station_ids:
+            return ResolvedPlace(
+                query_text=place_query,
+                canonical_name=reg_match.canonical_name,
+                display_name=reg_match.display_name_en or reg_match.display_name,
+                display_name_mr=reg_match.display_name_mr,
+                display_name_en=reg_match.display_name_en,
+                matched_station_ids=reg_match.matched_station_ids,
+                sample_stops=reg_match.sample_stops,
+                is_ambiguous=reg_match.is_ambiguous
+            )
+
         clean_q = self.clean_place_token(place_query)
         matched_sids: Set[int] = set()
         canonical_name = clean_q
@@ -679,6 +716,16 @@ class TransitRouteEngine:
         dest_resolved = self.resolve_place(destination_query)
 
         if not origin_resolved.matched_station_ids:
+            from backend.app.services.citylinc_knowledge import detect_intercity_destination
+            intercity = detect_intercity_destination(origin_query)
+            if intercity:
+                c_name = intercity["display_name_mr"]
+                clarification = (
+                    f"मी सिटीलिंक नाशिक बस सेवेचा सहाय्यक आहे. सिटीलिंकच्या बसेस फक्त नाशिक शहर आणि उपनगरांपुरत्याच धावतात. "
+                    f"'{c_name}' वरून सिटीलिंक बसेस धावत नाहीत. आंतरशहर प्रवासासाठी कृपया एसटी (MSRTC) बसेसचा वापर करावा."
+                )
+            else:
+                clarification = f"मला '{origin_query}' हा थांबा सापडला नाही. कृपया थांब्याचे नाव पुन्हा सांगा (उदा. CBS, Nashik Road, Panchavati, Satpur)."
             return JourneySearchResult(
                 success=False,
                 origin=origin_resolved,
@@ -688,11 +735,22 @@ class TransitRouteEngine:
                 transfer_routes_count=0,
                 transfer_routes=[],
                 multi_hop_journeys=[],
-                clarification_question=f"मला '{origin_query}' हा थांबा सापडला नाही. कृपया थांब्याचे नाव पुन्हा सांगा (उदा. CBS, Nashik Road, Panchavati, Satpur).",
+                clarification_question=clarification,
                 message=f"Origin '{origin_query}' could not be resolved to any CityLinc bus stop."
             )
 
         if not dest_resolved.matched_station_ids:
+            from backend.app.services.citylinc_knowledge import detect_intercity_destination
+            intercity = detect_intercity_destination(destination_query)
+            if intercity:
+                c_name = intercity["display_name_mr"]
+                clarification = (
+                    f"मी सिटीलिंक नाशिक बस सेवेचा सहाय्यक आहे. सिटीलिंकच्या बसेस फक्त नाशिक शहर आणि उपनगरांपुरत्याच धावतात. "
+                    f"{c_name} साठी सिटीलिंकची थेट बस उपलब्ध नाही. आंतरशहर प्रवासासाठी (Intercity Bus) आपण 'महामार्ग बस स्थानक' (मुंबई नाका) "
+                    f"किंवा 'सीबीएस' (CBS) येथून महाराष्ट्र राज्य परिवहन मंडळाच्या (MSRTC / एसटी) बसेस घेऊ शकता."
+                )
+            else:
+                clarification = f"मला '{destination_query}' हे ठिकाण सापडले नाही आणि कोणताही मार्ग आढळला नाही. कृपया योग्य गंतव्य सांगा."
             return JourneySearchResult(
                 success=False,
                 origin=origin_resolved,
@@ -702,7 +760,7 @@ class TransitRouteEngine:
                 transfer_routes_count=0,
                 transfer_routes=[],
                 multi_hop_journeys=[],
-                clarification_question=f"मला '{destination_query}' हे ठिकाण सापडले नाही आणि कोणताही मार्ग आढळला नाही. कृपया योग्य गंतव्य सांगा.",
+                clarification_question=clarification,
                 message=f"Destination '{destination_query}' could not be resolved to any CityLinc bus stop."
             )
 
@@ -952,7 +1010,7 @@ class TransitRouteEngine:
 
             tr_opt = TransferOption(
                 interchange_hub=tr["interchange_hub"],
-                interchange_hub_mr=tr["interchange_hub"],
+                interchange_hub_mr=HUB_MR_MAP.get(tr["interchange_hub"], tr["interchange_hub"]),
                 transfer_stop_name=tr["transfer_from_name"],
                 leg1=t_leg1,
                 leg2=t_leg2,
@@ -1016,7 +1074,7 @@ class TransitRouteEngine:
                 from_leg_number=1,
                 to_leg_number=2,
                 interchange_hub=tr["interchange_hub"],
-                interchange_hub_mr=tr["interchange_hub"],
+                interchange_hub_mr=HUB_MR_MAP.get(tr["interchange_hub"], tr["interchange_hub"]),
                 transfer_from_stop=t_leg1.alighting_stop,
                 transfer_to_stop=t_leg2.boarding_stop,
                 walk_distance_m=tr["walk_distance_m"],

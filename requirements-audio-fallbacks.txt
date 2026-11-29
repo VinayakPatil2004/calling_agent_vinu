@@ -1,0 +1,6 @@
+# ==============================================================================
+# CityLinc Calling Agent — Optional Audio Fallback Dependencies
+# (Used when Sarvam quota is exhausted or for keyless local testing)
+# ==============================================================================
+edge-tts>=6.1.0
+SpeechRecognition>=3.10.0

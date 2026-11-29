@@ -139,6 +139,21 @@ class MultilingualDetector:
                 reason=f"Numeric route query '{clean_text}', preserving context language '{context_language}'"
             )
 
+        # Check universal discourse particles: "yes", "no", "ok", "okay", "bye", "hello", "hi"
+        # In Indian multilingual telephony, these words are constantly used by Marathi and Hindi speakers.
+        # They MUST NOT permanently hijack the caller's session language away from Marathi/Hindi.
+        universal_particles = {"yes", "no", "ok", "okay", "yep", "nope", "bye", "hello", "hi"}
+        if clean_text.lower() in universal_particles:
+            target_lang = context_language if context_language in ("mr-IN", "hi-IN", "en-IN") else "mr-IN"
+            return LanguageDetectionResult(
+                language=target_lang,
+                confidence=0.75,
+                script="latin",
+                is_code_switched=False,
+                is_transliterated=False,
+                reason=f"Universal particle '{clean_text.lower()}' preserving context language '{target_lang}'"
+            )
+
         # -------------------------------------------------------------
         # Branch A: Devanagari Script (Marathi vs Hindi)
         # -------------------------------------------------------------

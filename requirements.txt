@@ -1,19 +1,6 @@
 # ==============================================================================
-# Production & Runtime Dependencies
+# CityLinc Calling Agent — Complete Production & Development Environment
 # ==============================================================================
-fastapi>=0.110.0
-uvicorn[standard]>=0.28.0
-websockets>=12.0
-aiortc>=1.16.0
-python-dotenv>=1.0.0
-httpx>=0.27.0
-pydantic>=2.0.0
-python-multipart>=0.0.9
-
-# ==============================================================================
-# Testing, Concurrency & Profiling Dependencies
-# ==============================================================================
-pytest>=8.0.0
-pytest-asyncio>=0.23.0
-anyio>=4.0.0
-psutil>=5.9.0
+-r requirements-prod.txt
+-r requirements-test.txt
+-r requirements-audio-fallbacks.txt

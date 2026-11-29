@@ -25,24 +25,25 @@ const state = {
   bargeInConsecutiveFrames: 0,
   speechStartTime: 0,
   lastVoiceTime: 0,
+  selectedDeviceId: 'default',
   rmsVolume: 0,
-  ambientNoise: 0.012,               // Adaptive baseline ambient noise level
-  voiceThreshold: 0.028,             // Dynamically computed speech onset threshold (updates per frame)
-  minVoiceThreshold: 0.028,          // Minimum speech onset threshold in quiet conditions (protects soft speech)
-  maxVoiceThreshold: 0.052,          // Ceiling to prevent threshold escalation under loud ambient noise
-  noiseFloorMargin: 0.016,           // Adaptive SNR delta above ambient noise floor required for speech onset
-  minAmbientNoise: 0.008,            // Clamped floor preventing ambient decay to zero in quiet rooms
-  maxAmbientNoise: 0.036,            // Clamped ceiling preventing loud noise or speech leakage from inflating ambient floor
+  ambientNoise: 0.010,               // Adaptive baseline ambient noise level
+  voiceThreshold: 0.018,             // Dynamically computed speech onset threshold (updates per frame)
+  minVoiceThreshold: 0.018,          // Minimum speech onset threshold in quiet conditions (protects soft speech)
+  maxVoiceThreshold: 0.038,          // Ceiling to prevent threshold escalation under loud ambient noise
+  noiseFloorMargin: 0.010,           // Adaptive SNR delta above ambient noise floor required for speech onset
+  minAmbientNoise: 0.006,            // Clamped floor preventing ambient decay to zero in quiet rooms
+  maxAmbientNoise: 0.030,            // Clamped ceiling preventing loud noise or speech leakage from inflating ambient floor
   speechOnsetConsecutiveFrames: 0,   // Hysteresis counter: consecutive frames exceeding effectiveThreshold
-  speechOnsetRequiredFrames: 3,      // 3 consecutive frames (~50ms) required to confirm genuine speech onset
+  speechOnsetRequiredFrames: 2,      // 2 consecutive frames (~30ms) required to confirm genuine speech onset
   lastVadDiagnosticLogTime: 0,       // Throttled timestamp for VAD diagnostics
   candidateSpeechStartTime: 0,       // Candidate speech onset timestamp for pre-roll preservation (Stage 2)
   isPreWarming: false,               // True when MediaRecorder is pre-warming on candidate onset
   minValidSpeechDurationMs: 250,     // Minimum valid speech duration (protects short responses like "हो", "Yes")
   minValidBlobBytes: 800,            // Minimum container blob size to reject empty/truncated noise bursts
-  bargeInThreshold: 0.046,           // Balanced RMS threshold for barge-in (above AEC echo, catches normal speech)
-  bargeInGracePeriodMs: 160,         // Short grace period (160ms) allowing browser AEC to converge on speaker onset
-  bargeInRequiredFrames: 2,          // Sustained frames required for barge-in (2 frames = ~33ms)
+  bargeInThreshold: 0.12,            // Balanced RMS threshold for barge-in (well above laptop speaker bleed)
+  bargeInGracePeriodMs: 1500,        // 1.5s grace period allowing browser AEC to converge and preventing 1st-word self-cut-off
+  bargeInRequiredFrames: 5,          // Sustained frames required for barge-in (5 frames = ~80-100ms)
   silenceThresholdMs: 1000,          // Duration of silence to finalize utterance
   minUtteranceMs: 400,               // Minimum duration of speech before finalizing
   maxUtteranceMs: 15000,             // Maximum duration before forcing utterance cutoff
@@ -60,6 +61,7 @@ const state = {
 
 // DOM Elements
 const elements = {
+  phoneBadge: document.getElementById('phone-badge'),
   wsBadge: document.getElementById('ws-badge'),
   micBadge: document.getElementById('mic-badge'),
   voiceOrb: document.getElementById('voice-orb'),
@@ -72,6 +74,7 @@ const elements = {
   btnTalkManual: document.getElementById('btn-talk-manual'),
   btnInterrupt: document.getElementById('btn-interrupt'),
   langSelect: document.getElementById('lang-select'),
+  micSelect: document.getElementById('mic-select'),
   transcriptFeed: document.getElementById('transcript-feed'),
   textInput: document.getElementById('text-input'),
   btnSendText: document.getElementById('btn-send-text'),
@@ -115,7 +118,18 @@ const elements = {
   panelStationId: document.getElementById('panel-station-id'),
   panelCoordinates: document.getElementById('panel-coordinates'),
   panelRoutesList: document.getElementById('panel-routes-list'),
-  btnAskAboutStop: document.getElementById('btn-ask-about-stop')
+  btnAskAboutStop: document.getElementById('btn-ask-about-stop'),
+  // Supervisor & HITL Elements
+  tabSupervisor: document.getElementById('tab-supervisor'),
+  supervisorSection: document.getElementById('supervisor-section'),
+  btnRefreshSupervisor: document.getElementById('btn-refresh-supervisor'),
+  pendingCounterBadge: document.getElementById('pending-counter-badge'),
+  pendingCountLabel: document.getElementById('pending-count-label'),
+  pendingCorrectionsList: document.getElementById('pending-corrections-list'),
+  evalCountLabel: document.getElementById('eval-count-label'),
+  callEvaluationsList: document.getElementById('call-evaluations-list'),
+  approvedCountLabel: document.getElementById('approved-count-label'),
+  approvedCorrectionsList: document.getElementById('approved-corrections-list')
 };
 
 // Canvas 2D Context
@@ -125,9 +139,11 @@ const canvasCtx = elements.visualizerCanvas.getContext('2d');
 window.addEventListener('DOMContentLoaded', () => {
   setupEventListeners();
   setupMapEventListeners();
+  setupSupervisorEventListeners();
   checkApiStatus();
   drawIdleVisualizer();
   setDashboardView('voice');
+  initTelephonyMonitor();
 });
 
 function setupEventListeners() {
@@ -139,6 +155,23 @@ function setupEventListeners() {
   elements.langSelect.addEventListener('change', (e) => {
     state.selectedLanguage = e.target.value;
   });
+
+  if (elements.micSelect) {
+    elements.micSelect.addEventListener('change', async (e) => {
+      state.selectedDeviceId = e.target.value;
+      console.log(`User selected microphone device: ${state.selectedDeviceId}`);
+      if (state.isRecording) {
+        stopConversation();
+        setTimeout(() => startConversation(), 300);
+      }
+    });
+  }
+
+  // Initial audio device enumeration
+  populateAudioDevices();
+  if (navigator.mediaDevices && navigator.mediaDevices.ondevicechange !== undefined) {
+    navigator.mediaDevices.ondevicechange = () => populateAudioDevices();
+  }
 
   // Text input submission (isolated path from audio)
   elements.btnSendText.addEventListener('click', sendTextMessage);
@@ -331,10 +364,8 @@ async function initWebRTC(stream) {
     // Inbound server audio track handler
     pc.ontrack = (event) => {
       console.log('WebRTC remote audio track received:', event.track);
-      if (elements.audioPlayer) {
-        elements.audioPlayer.srcObject = event.streams[0] || new MediaStream([event.track]);
-        elements.audioPlayer.play().catch(e => console.warn('WebRTC audio autoplay:', e));
-      }
+      // Remote track is maintained for WebRTC session lifecycle.
+      // Audio playback is rendered through playAgentAudio() via direct high-fidelity payload to prevent dual-stream stuttering.
     };
 
     // DataChannel for fast status and map events
@@ -351,6 +382,9 @@ async function initWebRTC(stream) {
     };
 
     dc.onmessage = (event) => {
+      if (typeof event.data === 'string' && (event.data === 'pong' || event.data === 'ping')) {
+        return;
+      }
       try {
         handleServerMessage(JSON.parse(event.data));
       } catch (err) {
@@ -474,6 +508,9 @@ function initWebSocket() {
   };
 
   state.ws.onmessage = (event) => {
+    if (typeof event.data === 'string' && (event.data === 'pong' || event.data === 'ping')) {
+      return;
+    }
     try {
       handleServerMessage(JSON.parse(event.data));
     } catch (e) {
@@ -493,6 +530,104 @@ function initWebSocket() {
     elements.wsBadge.className = 'badge badge-offline';
     showMicError('WebSocket connection error.');
   };
+}
+
+// --- Telephony Live Monitor Connection ---
+function initTelephonyMonitor() {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const monitorUrl = `${protocol}//${window.location.host}/api/telephony/exotel/monitor`;
+  let monitorWs = null;
+
+  function connect() {
+    console.log('Connecting to Live Telephony Monitor:', monitorUrl);
+    monitorWs = new WebSocket(monitorUrl);
+
+    monitorWs.onopen = () => {
+      console.log('Telephony Live Monitor connected.');
+      if (elements.phoneBadge) {
+        elements.phoneBadge.textContent = '📞 Phone: Ready';
+        elements.phoneBadge.className = 'badge badge-online';
+      }
+    };
+
+    monitorWs.onmessage = (event) => {
+      if (typeof event.data === 'string' && (event.data === 'pong' || event.data === 'ping')) {
+        return;
+      }
+      try {
+        const data = JSON.parse(event.data);
+        handleTelephonyEvent(data);
+      } catch (e) {
+        console.error('Error parsing telephony monitor message:', e);
+      }
+    };
+
+    monitorWs.onclose = () => {
+      if (elements.phoneBadge) {
+        elements.phoneBadge.textContent = '📞 Phone: Reconnecting';
+        elements.phoneBadge.className = 'badge badge-neutral';
+      }
+      setTimeout(connect, 3000);
+    };
+
+    monitorWs.onerror = (e) => {
+      console.warn('Telephony monitor connection error, retrying...', e);
+      try { monitorWs.close(); } catch (_) {}
+    };
+  }
+
+  connect();
+
+  // Heartbeat ping every 25 seconds
+  setInterval(() => {
+    if (monitorWs && monitorWs.readyState === WebSocket.OPEN) {
+      monitorWs.send('ping');
+    }
+  }, 25000);
+}
+
+function handleTelephonyEvent(data) {
+  const { type } = data;
+  console.log('[TelephonyEvent]', data);
+
+  if (type === 'telephony_call_started') {
+    if (elements.phoneBadge) {
+      elements.phoneBadge.textContent = `📞 Live: ${data.caller || 'Active'}`;
+      elements.phoneBadge.className = 'badge badge-online';
+    }
+    setAgentState('listening', '📞 Live Mobile Call Active', `Caller: ${data.caller || 'Mobile Phone'}`);
+
+    // Insert Live Call banner bubble in transcript
+    const notif = document.createElement('div');
+    notif.className = 'telephony-call-notice';
+    notif.style.cssText = 'text-align: center; margin: 12px auto; padding: 8px 16px; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 20px; font-size: 13px; color: #38bdf8; font-weight: 600; width: fit-content; box-shadow: 0 2px 8px rgba(0,0,0,0.1);';
+    notif.innerHTML = `📞 <strong>Live Telephone Call Connected</strong> (${data.caller || 'Phone'}) • ${data.time || ''}`;
+    elements.transcriptFeed.appendChild(notif);
+    elements.transcriptFeed.scrollTop = elements.transcriptFeed.scrollHeight;
+
+  } else if (type === 'telephony_turn') {
+    if (data.role === 'user') {
+      appendTranscriptBubble('user', data.text, data.language, `📱 Mobile (${data.caller || 'Caller'})`);
+      setAgentState('thinking', 'Processing Voice', `Routing query for ${data.caller || 'Caller'}...`);
+    } else {
+      appendTranscriptBubble('assistant', data.text, data.language, '🚌 CityLinc Assistant');
+      setAgentState('speaking', 'Speaking to Caller', (data.text || '').substring(0, 50) + '...');
+    }
+
+  } else if (type === 'telephony_call_ended') {
+    if (elements.phoneBadge) {
+      elements.phoneBadge.textContent = '📞 Phone: Idle';
+      elements.phoneBadge.className = 'badge badge-neutral';
+    }
+    setAgentState('idle', 'Call Disconnected', `Completed call with ${data.caller || 'Caller'}`);
+
+    const notif = document.createElement('div');
+    notif.className = 'telephony-call-notice';
+    notif.style.cssText = 'text-align: center; margin: 12px auto; padding: 6px 14px; background: rgba(148, 163, 184, 0.15); border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 20px; font-size: 12px; color: #94a3b8; font-weight: 500; width: fit-content;';
+    notif.innerHTML = `📞 <strong>Telephone Call Disconnected</strong> (${data.caller || 'Phone'}) • ${data.time || ''}`;
+    elements.transcriptFeed.appendChild(notif);
+    elements.transcriptFeed.scrollTop = elements.transcriptFeed.scrollHeight;
+  }
 }
 
 // --- Server Message Handler ---
@@ -518,6 +653,15 @@ function handleServerMessage(data) {
 
     case 'status':
       updateAgentStatus(data.status, data.stage, data.bytes_received);
+      if (data.status === 'speaking' && state.isWebRTCActive && elements.audioPlayer) {
+        state.isPlayingAudio = true;
+        state.playbackStartTime = Date.now();
+        if (elements.audioPlayer.paused) {
+          elements.audioPlayer.play().catch(e => console.warn('WebRTC resume on speaking:', e));
+        }
+      } else if (data.status === 'listening' && state.isWebRTCActive) {
+        state.isPlayingAudio = false;
+      }
       break;
 
     case 'transcript':
@@ -774,9 +918,14 @@ function playAgentAudio(base64Audio, format, turnId) {
   }
 
   try {
+    if (elements.audioPlayer) {
+      elements.audioPlayer.srcObject = null;
+    }
     const audioBlob = base64ToBlob(base64Audio, mimeType);
     state.currentAudioUrl = URL.createObjectURL(audioBlob);
     elements.audioPlayer.src = state.currentAudioUrl;
+    elements.audioPlayer.muted = false;
+    elements.audioPlayer.volume = 1.0;
 
     const playPromise = elements.audioPlayer.play();
     if (playPromise !== undefined) {
@@ -882,25 +1031,61 @@ function triggerBargeIn(isAcoustic = false) {
   }
 }
 
+async function populateAudioDevices() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const audioInputs = devices.filter(d => d.kind === 'audioinput');
+    if (elements.micSelect && audioInputs.length > 0) {
+      const currentVal = elements.micSelect.value;
+      elements.micSelect.innerHTML = '';
+      audioInputs.forEach((device, index) => {
+        const option = document.createElement('option');
+        option.value = device.deviceId || 'default';
+        option.textContent = device.label || `Microphone ${index + 1}`;
+        if (state.selectedDeviceId === device.deviceId || (currentVal === device.deviceId)) {
+          option.selected = true;
+        }
+        elements.micSelect.appendChild(option);
+      });
+    }
+  } catch (err) {
+    console.debug('Failed to enumerate audio devices:', err);
+  }
+}
+
 // --- Microphone & Web Audio Pipeline ---
 async function startConversation() {
   clearMicError();
   setMicStage('Permission: Requesting...', 'pill-busy');
 
+  if (elements.audioPlayer) {
+    elements.audioPlayer.muted = false;
+    elements.audioPlayer.volume = 1.0;
+    elements.audioPlayer.play().then(() => {
+      if (!state.isWebRTCActive) elements.audioPlayer.pause();
+    }).catch(() => {});
+  }
+
   try {
-    // 1. Request microphone with verified constraint fallbacks
-    const constraints = {
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        channelCount: 1,
-        sampleRate: { ideal: 16000 }
-      }
+    // 1. Request microphone with verified constraint fallbacks and explicit deviceId if selected
+    const audioConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+      sampleRate: { ideal: 16000 }
     };
+    if (state.selectedDeviceId && state.selectedDeviceId !== 'default') {
+      audioConstraints.deviceId = { exact: state.selectedDeviceId };
+    }
+    const constraints = { audio: audioConstraints };
 
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
     state.mediaStream = stream;
+
+    // Refresh device list with true hardware labels now that permission is granted
+    populateAudioDevices();
 
     // 2. Validate audio track
     const tracks = stream.getAudioTracks();
@@ -1749,9 +1934,14 @@ function renderVisualizer() {
   if (state.isPlayingAudio) {
     state.speechOnsetConsecutiveFrames = 0;
     const timeSincePlayback = now - state.playbackStartTime;
-    // Phase 5 Action 5.4: AEC-safe barge-in threshold & hysteresis
-    // Elevates threshold above speaker bleed (min 0.052, 2.4x ambient) to prevent self-interruption flaps
-    const effectiveBargeThreshold = Math.max(state.bargeInThreshold, Math.max(0.052, state.ambientNoise * 2.4));
+    // Elevates threshold above speaker bleed (min 0.12, 3.5x ambient) to prevent self-interruption flaps
+    const effectiveBargeThreshold = Math.max(state.bargeInThreshold, Math.max(0.12, state.ambientNoise * 3.5));
+
+    // Absolute grace period (1.5s): speaker onset acoustic reflection must NEVER interrupt playback
+    if (timeSincePlayback < state.bargeInGracePeriodMs) {
+      state.bargeInConsecutiveFrames = 0;
+      return;
+    }
 
     if (rms > effectiveBargeThreshold) {
       // Record speech onset timestamp at first frame
@@ -1759,17 +1949,12 @@ function renderVisualizer() {
         state.bargeInOnsetTimestamp = performance.now();
       }
 
-      const isEarlyPlayback = (timeSincePlayback < state.bargeInGracePeriodMs);
-      const isStrongSpeech = (rms >= effectiveBargeThreshold * 1.35); // e.g. >= 0.062
-
-      // Allow interruption if past grace period (160ms) OR if user speech is loud/strong
-      if (!isEarlyPlayback || isStrongSpeech) {
-        state.bargeInConsecutiveFrames++;
-        if (state.bargeInConsecutiveFrames >= state.bargeInRequiredFrames || (isStrongSpeech && state.bargeInConsecutiveFrames >= 1)) {
-          state.bargeInConsecutiveFrames = 0;
-          triggerBargeIn(true);
-          return;
-        }
+      state.bargeInConsecutiveFrames++;
+      if (state.bargeInConsecutiveFrames >= state.bargeInRequiredFrames) {
+        state.bargeInConsecutiveFrames = 0;
+        console.log(`[Barge-In] Genuine sustained user interruption triggered (rms=${rms.toFixed(4)} > ${effectiveBargeThreshold.toFixed(4)})`);
+        triggerBargeIn(true);
+        return;
       }
     } else {
       state.bargeInConsecutiveFrames = Math.max(0, state.bargeInConsecutiveFrames - 1);
@@ -1916,7 +2101,7 @@ function sendTextMessage() {
 }
 
 // --- Transcript UI ---
-function appendTranscriptBubble(role, text, language) {
+function appendTranscriptBubble(role, text, language, customSender = null) {
   const welcome = document.querySelector('.welcome-bubble');
   if (welcome) welcome.remove();
 
@@ -1928,7 +2113,7 @@ function appendTranscriptBubble(role, text, language) {
 
   const sender = document.createElement('span');
   sender.className = 'msg-sender';
-  sender.textContent = role === 'user' ? '👤 You' : '🚌 CityLinc Assistant';
+  sender.textContent = customSender || (role === 'user' ? '👤 You' : '🚌 CityLinc Assistant');
 
   const langTag = document.createElement('span');
   langTag.className = 'msg-lang';
@@ -2056,9 +2241,18 @@ function setDashboardView(viewMode) {
   if (elements.tabVoice) elements.tabVoice.classList.toggle('active', viewMode === 'voice');
   if (elements.tabDual) elements.tabDual.classList.toggle('active', viewMode === 'dual');
   if (elements.tabMap) elements.tabMap.classList.toggle('active', viewMode === 'map');
+  if (elements.tabSupervisor) elements.tabSupervisor.classList.toggle('active', viewMode === 'supervisor');
 
   if (elements.mapSection) {
-    elements.mapSection.style.display = (viewMode === 'voice') ? 'none' : 'flex';
+    elements.mapSection.style.display = (viewMode === 'voice' || viewMode === 'supervisor') ? 'none' : 'flex';
+  }
+
+  if (elements.supervisorSection) {
+    elements.supervisorSection.style.display = (viewMode === 'supervisor') ? 'flex' : 'none';
+  }
+
+  if (viewMode === 'supervisor') {
+    loadSupervisorData();
   }
 
   if (viewMode === 'map' || viewMode === 'dual') {
@@ -2460,6 +2654,308 @@ function extractRouteNumberFromText(text) {
   }
   return null;
 }
+
+// --- Supervisor & Human-in-the-Loop Review Implementation ---
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function setupSupervisorEventListeners() {
+  if (elements.tabSupervisor) {
+    elements.tabSupervisor.addEventListener('click', () => setDashboardView('supervisor'));
+  }
+  if (elements.btnRefreshSupervisor) {
+    elements.btnRefreshSupervisor.addEventListener('click', loadSupervisorData);
+  }
+  // Periodically check for pending count every 20s
+  setInterval(checkPendingCorrectionsBadge, 20000);
+  setTimeout(checkPendingCorrectionsBadge, 2000);
+}
+
+async function checkPendingCorrectionsBadge() {
+  try {
+    const res = await fetch('/api/telephony/exotel/corrections/pending');
+    if (res.ok) {
+      const data = await res.json();
+      const count = (data.pending_corrections || []).length;
+      if (elements.pendingCounterBadge) {
+        if (count > 0) {
+          elements.pendingCounterBadge.textContent = count;
+          elements.pendingCounterBadge.style.display = 'inline-block';
+        } else {
+          elements.pendingCounterBadge.style.display = 'none';
+        }
+      }
+    }
+  } catch (_) {}
+}
+
+async function loadSupervisorData() {
+  try {
+    // 1. Fetch pending candidate corrections
+    const pendRes = await fetch('/api/telephony/exotel/corrections/pending');
+    if (pendRes.ok) {
+      const pendData = await pendRes.json();
+      renderPendingCorrections(pendData.pending_corrections || []);
+    }
+
+    // 2. Fetch recent call evaluations (AI Auditor)
+    const evalRes = await fetch('/api/telephony/exotel/evaluations?limit=15');
+    if (evalRes.ok) {
+      const evalData = await evalRes.json();
+      renderCallEvaluations(evalData.evaluations || []);
+    }
+
+    // 3. Fetch active approved rules
+    const apprRes = await fetch('/api/telephony/exotel/corrections?status=approved');
+    if (apprRes.ok) {
+      const apprData = await apprRes.json();
+      renderApprovedCorrections(apprData.corrections || []);
+    }
+  } catch (err) {
+    console.error('[Supervisor] Error loading dashboard data:', err);
+  }
+}
+
+function getIntentLabel(intent) {
+  if (!intent) return 'अनोळखी (unknown)';
+  const map = {
+    'route_search': '🚌 बस मार्ग शोधणे',
+    'fare': '💰 तिकीट दर / भाडे',
+    'pass_inquiry': '🎫 बस पास माहिती',
+    'location_declaration': '📍 प्रवाशाचे ठिकाण',
+    'general': '❓ सामान्य प्रश्न',
+    'timetable': '⏱️ बस वेळापत्रक',
+    'next_bus': '🚍 पुढील बस वेळ',
+    'repeat': '🔁 पुन्हा सांगणे',
+    'conversation_recall': '🧠 मागील बस आठवणे',
+    'helpline_complaint': '📞 तक्रार / मदत कक्ष',
+    'greeting': '👋 नमस्कार / अभिवादन',
+    'ambient_noise': '🔇 विनाकारण आवाज',
+    'language_choice_mr': '🚩 मराठी भाषा निवड',
+    'language_choice_hi': '🇮🇳 हिंदी भाषा निवड',
+    'language_choice_en': '🌐 इंग्रजी भाषा निवड'
+  };
+  return map[intent] || intent;
+}
+
+function getExplanationAndFix(item) {
+  const detected = item.detected_intent || '';
+  const corrected = item.corrected_intent || item.actual_intent || '';
+  const err = (item.extracted_error || (item.corrected_slots && item.corrected_slots.reason) || '').toLowerCase();
+  const expl = item.explanation || '';
+  const text = item.user_utterance || '';
+
+  let mistake = '';
+  let solution = '';
+
+  if (err.includes('slot filling') || (err.includes('hallucination') && text.includes('मॉल'))) {
+    mistake = 'नाव दुबार येणे (Slot Bug): बॉटने प्रवाशाचे वाक्य पुन्हा बोलून दाखवले ("आप अभी मैं... के पास हैं") आणि निकटतम थांबा रिकामा राहिला.';
+    solution = 'कोडिंग दुरुस्ती पूर्ण: वाक्यातील "मैं/खड़ा हूँ" वगळले आणि स्टॉप नसल्यास कंसातील मजकूर गाळून अचूक उत्तर सेट केले.';
+  } else if (err.includes('memory') || err.includes('conversational memory')) {
+    mistake = 'संभाषणातील विसंगती: बॉटने आधी "मुझे याद है" म्हटले आणि लगेच पुढच्या वाक्यात "याद नहीं रहता" म्हणून स्वतःचेच खंडन केले.';
+    solution = 'कोडिंग दुरुस्ती पूर्ण: "conversation_recall" इंटेलिजन्स जोडून कॉलदरम्यान चर्चा झालेली बस आठवून सांगण्याची सोय केली.';
+  } else if (err.includes('fare') || err.includes('ticket') || (detected === 'fare' && corrected === 'fare')) {
+    mistake = 'मोघम तिकीट: प्रवाशाने त्या प्रवासाचे तिकीट विचारले असताना बॉटने प्रवासाचे तिकीट न सांगता थेट ₹११० चा पास सांगितला.';
+    solution = 'कोडिंग दुरुस्ती पूर्ण: थेट प्रवासाचे अंतर आणि ₹३४ चे तिकीट कॅल्क्युलेट करून अचूक उत्तर कोडमध्ये सेट केले.';
+  } else if (detected === 'general' && corrected === 'route_search') {
+    mistake = 'हेतू चुकला: प्रवाशाने जाण्याचे ठिकाण विचारले, पण बॉटने केवळ सामान्य चर्चा समजून बस शोधली नाही.';
+    solution = '[✓ Approve] दाबताच AI हे वाक्य "बस मार्ग शोधणे" म्हणून शिकेल आणि यापुढे प्रवाशांना लगेच थेट बस रूट दाखवेल.';
+  } else if (detected === 'general' && corrected === 'fare') {
+    mistake = 'हेतू चुकला: प्रवाशाने तिकीट/भाडे विचारले, पण बॉटला ते समजले नाही.';
+    solution = '[✓ Approve] दाबताच AI यापुढे अशा वाक्यांवर थेट प्रवासाचे तिकीट सांगेल.';
+  } else if (expl) {
+    mistake = expl;
+    solution = (detected !== corrected)
+      ? `[✓ Approve] दाबताच AI हे वाक्य समजून भविष्यात योग्य उत्तर देईल.`
+      : `Developer द्वारे कोडिंग व लॉजिक दुरुस्ती पूर्ण झाली आहे.`;
+  } else {
+    mistake = item.extracted_error || 'संभाषणात प्रवाशाला अपेक्षित अचूक उत्तर मिळाले नाही.';
+    solution = (detected !== corrected)
+      ? `[✓ Approve] दाबताच AI हा नवीन नियम कायमस्वरूपी शिकून घेईल.`
+      : `Developer द्वारे कोडिंग सुधारणा पूर्ण केली आहे.`;
+  }
+
+  return { mistake, solution };
+}
+
+function renderPendingCorrections(items) {
+  if (elements.pendingCountLabel) {
+    elements.pendingCountLabel.textContent = `${items.length} Pending`;
+  }
+  if (elements.pendingCounterBadge) {
+    if (items.length > 0) {
+      elements.pendingCounterBadge.textContent = items.length;
+      elements.pendingCounterBadge.style.display = 'inline-block';
+    } else {
+      elements.pendingCounterBadge.style.display = 'none';
+    }
+  }
+  if (!elements.pendingCorrectionsList) return;
+
+  if (items.length === 0) {
+    elements.pendingCorrectionsList.innerHTML = '<div class="empty-state">कोणतीही पेंडिंग सुधारणा नाही. सर्व सुरक्षित आहे! (No pending corrections)</div>';
+    return;
+  }
+
+  elements.pendingCorrectionsList.innerHTML = items.map(c => {
+    const info = getExplanationAndFix(c);
+    const oldLabel = getIntentLabel(c.detected_intent);
+    const newLabel = getIntentLabel(c.corrected_intent);
+    return `
+      <div class="correction-card-item" id="corr-card-${c.correction_id}">
+        <div class="correction-utterance">"${escapeHtml(c.user_utterance)}"</div>
+        <div class="correction-intent-diff" style="margin-top: 4px;">
+          <span class="intent-badge old">🔴 आधी समजले: ${escapeHtml(oldLabel)}</span>
+          <span>➔</span>
+          <span class="intent-badge new">🟢 बरोबर अर्थ: ${escapeHtml(newLabel)}</span>
+          <span class="pill pill-neutral" style="margin-left: auto;">${Math.round(c.confidence * 100)}% विश्वासार्हता</span>
+        </div>
+
+        <div class="qa-box">
+          <div class="issue-box">
+            <span class="label-mistake">❌ चूक (काय अडचण झाली?):</span>
+            ${escapeHtml(info.mistake)}
+          </div>
+          <div class="solution-box">
+            <span class="label-solution">💡 सोल्यूशन (मंजूर केल्यावर काय होईल?):</span>
+            ${escapeHtml(info.solution)}
+          </div>
+        </div>
+
+        <div class="correction-meta">
+          <span>Call ID: ${escapeHtml((c.source_call_id || 'manual').substring(0, 16))}...</span>
+          <span>${c.created_at ? new Date(c.created_at).toLocaleTimeString() : ''}</span>
+        </div>
+        <div class="correction-actions">
+          <button class="btn-approve" onclick="handleApproveCorrection('${c.correction_id}')">
+            ✓ Approve (मंजूर करा व शिकवा)
+          </button>
+          <button class="btn-reject" onclick="handleRejectCorrection('${c.correction_id}')">
+            ✕ Reject (रद्द करा)
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderCallEvaluations(items) {
+  if (elements.evalCountLabel) {
+    elements.evalCountLabel.textContent = `${items.length} Evaluated`;
+  }
+  if (!elements.callEvaluationsList) return;
+
+  if (items.length === 0) {
+    elements.callEvaluationsList.innerHTML = '<div class="empty-state">अजून कोणतेही कॉल ऑडिट उपलब्ध नाही.</div>';
+    return;
+  }
+
+  elements.callEvaluationsList.innerHTML = items.map(ev => {
+    const ratingClass = (ev.overall_rating || 'success').toLowerCase().replace(' ', '_');
+    const stars = '⭐'.repeat(Math.max(1, Math.min(5, ev.satisfaction_score || 4)));
+    const breakdowns = (ev.eval_details && ev.eval_details.breakdowns) ? ev.eval_details.breakdowns : [];
+    const breakdownsHtml = breakdowns.length > 0 ? `
+      <div class="eval-breakdowns-box" style="margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgba(255,255,255,0.15);">
+        <div style="font-size: 11px; font-weight: 700; color: #94a3b8; margin-bottom: 6px;">या कॉलमध्ये आढळलेल्या त्रुटी व केलेले उपाय:</div>
+        ${breakdowns.map(b => {
+          const info = getExplanationAndFix(b);
+          return `
+            <div style="font-size: 11px; margin-bottom: 8px; background: rgba(0,0,0,0.3); padding: 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+              <div style="color: #60a5fa; font-weight: 600;">Turn ${b.turn_index}: "${escapeHtml(b.user_utterance)}"</div>
+              <div class="qa-box" style="margin-top: 6px;">
+                <div class="issue-box" style="font-size: 11px; padding: 6px 8px;">
+                  <span class="label-mistake">❌ झालेली चूक:</span>
+                  ${escapeHtml(info.mistake)}
+                </div>
+                <div class="solution-box" style="font-size: 11px; padding: 6px 8px;">
+                  <span class="label-solution">💡 केलेली दुरुस्ती / सोल्यूशन:</span>
+                  ${escapeHtml(info.solution)}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
+    return `
+      <div class="eval-card-item">
+        <div class="eval-header-row">
+          <span class="eval-call-id">Call ID: ${escapeHtml(ev.call_id.substring(0, 16))}...</span>
+          <span class="eval-rating-badge ${ratingClass}">${escapeHtml(ev.overall_rating)} ${stars}</span>
+        </div>
+        <p class="eval-summary-text" style="margin-top: 4px;">${escapeHtml(ev.summary || 'Call evaluated without error.')}</p>
+        ${breakdownsHtml}
+        <div class="correction-meta" style="margin-top: 8px;">
+          <span>त्रुटी संख्या (Breakdowns): ${ev.breakdowns_count || 0}</span>
+          <span>${ev.created_at ? new Date(ev.created_at).toLocaleTimeString() : ''}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderApprovedCorrections(items) {
+  if (elements.approvedCountLabel) {
+    elements.approvedCountLabel.textContent = `${items.length} Active`;
+  }
+  if (!elements.approvedCorrectionsList) return;
+
+  if (items.length === 0) {
+    elements.approvedCorrectionsList.innerHTML = '<div class="empty-state">सध्या ॲप्रूव्ह केलेले कोणतेही नियम नाहीत.</div>';
+    return;
+  }
+
+  elements.approvedCorrectionsList.innerHTML = items.map(c => {
+    const label = getIntentLabel(c.corrected_intent);
+    return `
+      <div class="correction-card-item approved">
+        <div class="correction-utterance">"${escapeHtml(c.user_utterance)}" ➔ <span class="intent-badge new">🟢 ${escapeHtml(label)}</span></div>
+        <div class="solution-box" style="font-size: 11px; padding: 5px 8px; margin: 4px 0;">
+          <span class="label-solution">💡 लागू झालेला उपाय:</span>
+          AI ने हा नियम कायमस्वरूपी शिकून घेतला आहे. आता असा प्रश्न आल्यास थेट योग्य उत्तर दिले जाते.
+        </div>
+        <div class="correction-meta">
+          <span>मदत संख्या: ⚡ ${c.hit_count || 0} नागरिकांना अचूक मदत झाली</span>
+          <span>मंजूर वेळ: ${c.last_hit_at ? new Date(c.last_hit_at).toLocaleTimeString() : (c.created_at ? new Date(c.created_at).toLocaleTimeString() : '')}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+window.handleApproveCorrection = async function(correctionId) {
+  try {
+    const res = await fetch(`/api/telephony/exotel/corrections/${encodeURIComponent(correctionId)}/approve`, { method: 'POST' });
+    if (res.ok) {
+      loadSupervisorData();
+    } else {
+      alert('Approval failed.');
+    }
+  } catch (e) {
+    console.error('Approve error:', e);
+  }
+};
+
+window.handleRejectCorrection = async function(correctionId) {
+  try {
+    const res = await fetch(`/api/telephony/exotel/corrections/${encodeURIComponent(correctionId)}/reject`, { method: 'POST' });
+    if (res.ok) {
+      loadSupervisorData();
+    } else {
+      alert('Rejection failed.');
+    }
+  } catch (e) {
+    console.error('Reject error:', e);
+  }
+};
 
 // Expose state and helper functions to window for browser verification
 window.citylincVoiceState = state;

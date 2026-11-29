@@ -146,7 +146,8 @@ class SarvamSTTClient:
         }
         data = {
             "model": target_model,
-            "mode": "transcribe"
+            "mode": "transcribe",
+            "prompt": "CityLinc Nashik, सीबीएस, केबीटी सर्कल, निमाणी, शालिमार, सातपूर, त्र्यंबकेश्वर, गंगापूर, द्वारका, बस पास"
         }
         
         # If user explicitly selected a language or "unknown" for auto-detection

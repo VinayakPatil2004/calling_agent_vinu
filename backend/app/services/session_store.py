@@ -40,6 +40,7 @@ class UnifiedSession:
         self.client_ip: Optional[str] = client_ip
         self.caller_phone: Optional[str] = caller_phone
         self.current_language: str = default_language
+        self.requested_language: str = "auto"
         self.history: List[Dict[str, str]] = []
         self.current_turn_id: int = 0
         self.is_interrupted: bool = False
@@ -113,6 +114,7 @@ class UnifiedSession:
             "client_ip": self.client_ip,
             "caller_phone": self.caller_phone,
             "current_language": self.current_language,
+            "requested_language": getattr(self, "requested_language", "auto"),
             "history": self.history,
             "current_turn_id": self.current_turn_id,
             "is_interrupted": self.is_interrupted,
@@ -136,6 +138,7 @@ class UnifiedSession:
             caller_phone=data.get("caller_phone")
         )
         session.history = data.get("history", [])
+        session.requested_language = data.get("requested_language", "auto")
         session.current_turn_id = data.get("current_turn_id", 0)
         session.is_interrupted = data.get("is_interrupted", False)
         session.consecutive_empty_count = data.get("consecutive_empty_count", 0)

@@ -178,3 +178,190 @@ class TestMultilingualConsistency:
         assert res["handled_deterministically"] is True
         assert "Direct CityLinc routes" in res["response_text"]
 
+
+class TestAcronymsAndSpacedAbbreviations:
+    """Verifies that spaced and dotted transit acronyms (e.g. CBS, KBT, CCM) resolve seamlessly."""
+
+    def test_cbs_spaced_devanagari_query(self):
+        # User query from real voice session: "मला सी बी एस वरून निमानी जायचं आहे"
+        res = context_engine.process_turn("test_cbs_1", "मला सी बी एस वरून निमानी जायचं आहे", language="mr-IN")
+        assert res["handled_deterministically"] is True
+        assert res["intent"] == "route_search"
+        assert "Cbs ते Nimani" in res["response_text"] or "थेट बस मार्ग" in res["response_text"]
+
+    def test_cbs_dotted_and_colloquial_variants(self):
+        # Variants: सी.बी.एस., सी. बी. एस., सीव्हीएस, सीव्हीएसएस
+        for variant in ["सी.बी.एस. वरून निमानी जायचं आहे", "सीव्हीएस वरून निमानी", "सीव्हीएसएस वरून निमानी", "cbs ते निमानी"]:
+            res = context_engine.process_turn(f"test_cbs_var_{variant[:5]}", variant, language="mr-IN")
+            assert res["handled_deterministically"] is True
+            assert res["intent"] == "route_search"
+            assert "थेट बस मार्ग" in res["response_text"]
+
+    def test_kbt_circle_and_ccm_spaced_acronyms(self):
+        res1 = context_engine.process_turn("test_kbt_cbs", "के बी टी सर्कल ते सी बी एस", language="mr-IN")
+        assert res1["handled_deterministically"] is True
+        assert res1["intent"] == "route_search"
+        assert "KBT Circle" in res1["response_text"] or "केबीटी सर्कल" in res1["response_text"]
+
+        res2 = context_engine.process_turn("test_ccm_nr", "सी सी एम ते नाशिक रोड", language="mr-IN")
+        assert res2["handled_deterministically"] is True
+        assert res2["intent"] == "route_search"
+        assert "City Centre Mall" in res2["response_text"] or "सिटी सेंटर मॉल" in res2["response_text"]
+
+        res3 = context_engine.process_turn("test_abb_nimani", "ए बी बी सर्कल ते निमानी", language="mr-IN")
+        assert res3["handled_deterministically"] is True
+        assert res3["intent"] == "route_search"
+        assert "ABT Circle" in res3["response_text"] or "एबीबी" in res3["response_text"] or "एबीटी" in res3["response_text"]
+
+
+class TestBilingualStopsRegistry:
+    """Verifies bilingual dictionary indexing, RapidFuzz fuzzy resolution, and localized station announcements."""
+
+    def test_marathi_stop_resolution(self):
+        from backend.app.services.stops_registry import stops_registry
+        
+        # Test prominent landmarks
+        cbs_match = stops_registry.resolve("सी बी एस")
+        assert cbs_match is not None
+        assert "सीबीएस" in cbs_match.display_name_mr
+        assert 82 in cbs_match.matched_station_ids
+
+        nimani_match = stops_registry.resolve("निमाणी")
+        assert nimani_match is not None
+        assert "निमाणी" in nimani_match.display_name_mr
+        assert 691 in nimani_match.matched_station_ids
+
+        # Test arbitrary Marathi station from 1,187 stops
+        jehan = stops_registry.resolve("जहान सर्कल")
+        assert jehan is not None
+        assert 2 in jehan.matched_station_ids
+
+    def test_rapid_fuzz_fuzzy_matching(self):
+        from backend.app.services.stops_registry import stops_registry
+        
+        # Slight phonetic or ASR variations
+        res = stops_registry.resolve("सीव्हीएसएस")
+        assert res is not None
+        assert "सीबीएस" in res.display_name_mr
+
+        res2 = stops_registry.resolve("निम्मानी")
+        assert res2 is not None
+        assert "निमाणी" in res2.display_name_mr
+
+    def test_station_name_localization(self):
+        from backend.app.services.stops_registry import stops_registry
+        
+        # Marathi localization removes directional tags (U)/(D)
+        name_mr = stops_registry.get_localized_station_name(82, "mr-IN")
+        assert "(D)" not in name_mr and "(U)" not in name_mr
+
+
+class TestConversationalAffirmationsAndFallbacks:
+    """Verifies that affirmations with vocatives/honorifics ('हो, बरं सर') resolve deterministically."""
+
+    def test_polite_affirmations(self):
+        samples = ["हो.", "हो, बरं सर.", "बरं सर", "होय दादा", "ठीक आहे"]
+        for s in samples:
+            res = context_engine.process_turn(f"ack_{s[:4]}", s, language="mr-IN")
+            assert res["handled_deterministically"] is True
+            assert res["intent"] == "acknowledgment"
+            assert "होय, सांगा" in res["response_text"]
+
+    def test_polite_negations(self):
+        samples = ["नाही.", "नाही सर", "नको"]
+        for s in samples:
+            res = context_engine.process_turn(f"neg_{s[:4]}", s, language="mr-IN")
+            assert res["handled_deterministically"] is True
+            assert res["intent"] == "negation"
+            assert "ठीक आहे, काही अडचण नाही" in res["response_text"]
+
+
+class TestIntercityOutOfDomainHandling:
+    """Verifies that out-of-domain intercity queries (Pune, Mumbai, Delhi, etc.)
+    inform the user that CityLinc only operates within Nashik and direct them to MSRTC ST stands,
+    while local Nashik queries like 'मुंबई नाका' remain routed within Nashik."""
+
+    def test_intercity_pune_query(self):
+        inp = "ठीक आहे आणि जर का मला पुण्याला जायचं असेल तर…"
+        res = context_engine.process_turn("test_intercity_pune", inp, language="mr-IN")
+        assert res["handled_deterministically"] is True
+        assert res["intent"] == "intercity_out_of_domain"
+        assert "केवळ नाशिक शहर" in res["response_text"]
+        assert "पुणे" in res["response_text"]
+        assert "महामार्ग" in res["response_text"] or "सीबीएस" in res["response_text"]
+
+    def test_intercity_delhi_query(self):
+        inp = "मला दिल्लीला जायचं आहे."
+        res = context_engine.process_turn("test_intercity_delhi", inp, language="mr-IN")
+        assert res["handled_deterministically"] is True
+        assert res["intent"] == "intercity_out_of_domain"
+        assert "केवळ नाशिक शहर" in res["response_text"]
+        assert "दिल्ली" in res["response_text"]
+        assert "एसटी" in res["response_text"]
+
+    def test_mumbai_naka_remains_local_while_mumbai_is_intercity(self):
+        # 1. Local Mumbai Naka
+        res_local = context_engine.process_turn("test_local_mn", "मला मुंबई नाका जायचंय.", language="mr-IN")
+        assert res_local["intent"] == "route_search"
+        assert "मुंबई नाका" in res_local["response_text"]
+
+        # 2. Mumbai city (intercity)
+        res_intercity = context_engine.process_turn("test_intercity_mum", "मला मुंबईला जायचं आहे.", language="mr-IN")
+        assert res_intercity["intent"] == "intercity_out_of_domain"
+        assert "मुंबई" in res_intercity["response_text"]
+        assert "एसटी" in res_intercity["response_text"]
+
+    def test_shirdi_and_malegaon_intercity(self):
+        res_shirdi = context_engine.process_turn("test_shirdi", "शिर्डीसाठी कोणती बस आहे?", language="mr-IN")
+        assert res_shirdi["intent"] == "intercity_out_of_domain"
+        assert "शिर्डी" in res_shirdi["response_text"]
+
+        res_malegaon = context_engine.process_turn("test_malegaon", "मालेगाव साठी बस आहे का?", language="mr-IN")
+        assert res_malegaon["intent"] == "intercity_out_of_domain"
+        assert "मालेगाव" in res_malegaon["response_text"]
+
+
+class TestTelephonyTerminationAndConversationalFlow:
+    """Verifies Marathi colloquial termination ('ठेवू', 'हा जी बस', Thanks -> No -> Exit),
+    timing questions with 'केव्हा', and 'सी एस एम' alias for City Centre Mall."""
+
+    def test_thanks_followed_by_no_terminates_gracefully(self):
+        sid = "sess_thanks_no"
+        context_engine.clear_context(sid)
+        r1 = context_engine.process_turn(sid, "धन्यवाद.", language="mr-IN")
+        assert r1["intent"] == "thanks"
+        assert "आणखी काही मदत करू का" in r1["response_text"]
+
+        r2 = context_engine.process_turn(sid, "नाही.", language="mr-IN")
+        assert r2["intent"] == "termination"
+        assert r2["is_terminated"] is True
+        assert "बाय" in r2["response_text"]
+
+    def test_thevu_and_marathi_phone_closure(self):
+        closures = ["ठेवू।", "ठेवू", "ठेवू का", "फोन ठेवू", "हा जी बस", "बस एवढंच", "ओके बाय"]
+        for c in closures:
+            context_engine.clear_context(f"cl_{c[:3]}")
+            res = context_engine.process_turn(f"cl_{c[:3]}", c, language="mr-IN")
+            assert res["is_terminated"] is True, f"Failed for {c}"
+            assert res["intent"] == "termination"
+
+    def test_timing_with_kevha(self):
+        sid = "sess_kevha"
+        context_engine.clear_context(sid)
+        context_engine.process_turn(sid, "केबीटी सर्कल ते पंचवटी", language="mr-IN")
+        r_time = context_engine.process_turn(sid, "बस केव्हा आहे?", language="mr-IN")
+        assert r_time["intent"] == "next_bus"
+        assert "पुढची बस" in r_time["response_text"]
+
+    def test_csm_alias_for_ccm(self):
+        sid = "sess_csm"
+        context_engine.clear_context(sid)
+        context_engine.process_turn(sid, "मी केबीटी सर्कलजवळ उभा आहे.", language="mr-IN")
+        res = context_engine.process_turn(sid, "मी मला सी एस एम जायचं आहे.", language="mr-IN")
+        assert res["intent"] == "route_search"
+        assert "City Centre Mall" in res["response_text"] or "सिटी सेंटर मॉल" in res["response_text"]
+
+
+
+
+

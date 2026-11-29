@@ -814,6 +814,12 @@ body.view-dual .transcript-card { display: none !important; }
 body.view-dual #map-section { display: flex !important; flex: 1; }
 body.view-dual .main-content { grid-template-columns: 380px 1fr; }
 
+body.view-supervisor .voice-card { display: none !important; }
+body.view-supervisor .transcript-card { display: none !important; }
+body.view-supervisor #map-section { display: none !important; }
+body.view-supervisor #supervisor-section { display: flex !important; grid-column: 1 / -1; }
+body.view-supervisor .main-content { grid-template-columns: 1fr; }
+
 @media (max-width: 950px) {
   body.view-dual .main-content {
     grid-template-columns: 1fr;
@@ -1226,5 +1232,315 @@ body.view-dual .main-content { grid-template-columns: 380px 1fr; }
   cursor: pointer !important;
   color: #cbd5e1 !important;
 }
+
+/* ==============================================================================
+   Supervisor Dashboard & HITL Approval Queue Styles
+   ============================================================================== */
+.badge-count {
+  display: inline-block;
+  background: var(--danger);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 10px;
+  margin-left: 6px;
+}
+
+.supervisor-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  gap: 16px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+
+.supervisor-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 14px;
+}
+
+.supervisor-header h3 {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.supervisor-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 900px) {
+  .supervisor-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.supervisor-subcard {
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.supervisor-subcard.full-width {
+  grid-column: 1 / -1;
+}
+
+.subcard-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.subcard-header h4 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.subcard-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.corrections-list, .evaluations-list, .approved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 480px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.empty-state {
+  padding: 24px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+.correction-card-item {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--warning);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: all 0.2s ease;
+}
+
+.correction-card-item.approved {
+  border-left-color: var(--success);
+}
+
+.correction-utterance {
+  font-size: 14px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.correction-intent-diff {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.intent-old {
+  color: var(--danger);
+  background: rgba(239, 68, 68, 0.15);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: monospace;
+}
+
+.intent-new {
+  color: var(--success);
+  background: rgba(16, 185, 129, 0.15);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: monospace;
+  font-weight: 600;
+}
+
+.correction-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.correction-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.btn-approve {
+  flex: 1;
+  background: #059669;
+  color: #fff;
+  border: none;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-approve:hover {
+  background: #10b981;
+}
+
+.btn-reject {
+  background: transparent;
+  color: #f87171;
+  border: 1px solid #7f1d1d;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-reject:hover {
+  background: rgba(239, 68, 68, 0.15);
+}
+
+.eval-card-item {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eval-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.eval-call-id {
+  font-size: 12px;
+  font-family: monospace;
+  color: var(--primary);
+}
+
+.eval-rating-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 12px;
+}
+
+.eval-rating-badge.success {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.eval-rating-badge.needs_improvement {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+.eval-rating-badge.critical_breakdown {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+.eval-summary-text {
+  font-size: 13px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+/* Clear Mistake & Solution Boxes for Supervisor */
+.qa-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 12px;
+}
+
+.issue-box {
+  background: rgba(239, 68, 68, 0.1);
+  border-left: 3px solid #ef4444;
+  padding: 8px 10px;
+  border-radius: 4px;
+  color: #fca5a5;
+  line-height: 1.45;
+}
+
+.solution-box {
+  background: rgba(16, 185, 129, 0.1);
+  border-left: 3px solid #10b981;
+  padding: 8px 10px;
+  border-radius: 4px;
+  color: #a7f3d0;
+  line-height: 1.45;
+}
+
+.label-mistake {
+  font-weight: 700;
+  color: #f87171;
+  display: inline-block;
+  margin-right: 4px;
+}
+
+.label-solution {
+  font-weight: 700;
+  color: #34d399;
+  display: inline-block;
+  margin-right: 4px;
+}
+
+.intent-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.intent-badge.old {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+}
+
+.intent-badge.new {
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+
 
 

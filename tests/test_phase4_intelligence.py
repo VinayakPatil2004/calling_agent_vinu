@@ -34,7 +34,7 @@ def test_route_engine_direct_search_nashik_road_to_panchavati():
     assert len(res.direct_routes) > 0
 
     top_route = res.direct_routes[0]
-    assert top_route.rno in ("210T", "210J", "245", "245A", "132")
+    assert top_route.rno in ("210T", "210J", "210I", "245", "245A", "132")
     assert "Nashik Road" in top_route.boarding_stop.name
     assert "Panchavati" in top_route.alighting_stop.name
     # Boarding stop must strictly precede alighting stop

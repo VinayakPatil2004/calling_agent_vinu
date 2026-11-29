@@ -1,3 +1,4 @@
+from __future__ import annotations
 """
 WebRTC Signaling & Lifecycle Router for CityLinc Voice Agent.
 Implements WHEP gathered SDP exchange, RTCDataChannel for map/transcript,
@@ -12,8 +13,29 @@ import uuid
 from typing import Dict, Optional, Tuple
 from fastapi import APIRouter, Request, HTTPException, status
 from pydantic import BaseModel
-from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer, MediaStreamTrack
-from aiortc.contrib.media import MediaRelay
+try:
+    from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration, RTCIceServer, MediaStreamTrack
+    from aiortc.contrib.media import MediaRelay
+    HAS_AIORTC = True
+except ImportError:
+    HAS_AIORTC = False
+    class RTCPeerConnection:
+        def __init__(self, *args, **kwargs):
+            pass
+    class RTCSessionDescription:
+        def __init__(self, *args, **kwargs):
+            pass
+    class RTCConfiguration:
+        def __init__(self, *args, **kwargs):
+            pass
+    class RTCIceServer:
+        def __init__(self, *args, **kwargs):
+            pass
+    class MediaStreamTrack:
+        kind = "audio"
+    class MediaRelay:
+        def __init__(self, *args, **kwargs):
+            pass
 
 from backend.app.core.config import settings
 from backend.app.integrations.sarvam.stt import stt_client
@@ -54,6 +76,9 @@ class WebRTCAnswerResponse(BaseModel):
 
 def _check_ip_rate_limit(client_ip: str) -> bool:
     """Checks if client IP has exceeded daily web session limit (default: 5 sessions/day)."""
+    if client_ip in ("127.0.0.1", "localhost", "::1", "testclient"):
+        return True
+
     now = time.time()
     day_ago = now - 86400
 
@@ -75,6 +100,14 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
     Accepts client SDP offer, negotiates audio tracks & DataChannel,
     attaches VAD and transit intelligence, and returns gathered SDP answer.
     """
+    # 0. Graceful 503 guard if optional WebRTC dependencies are absent
+    if not HAS_AIORTC:
+        logger.warning("WebRTC offer rejected: aiortc / PyAV dependencies are not installed on this environment.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WebRTC telephony service is currently unavailable on this node (aiortc/PyAV dependency not installed)."
+        )
+
     client_ip = request.client.host if request.client else "127.0.0.1"
 
     # 1. Enforce Web Rate Limiting
@@ -86,17 +119,22 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         )
 
     session_id = offer_req.session_id or str(uuid.uuid4())
-    req_language = offer_req.language if offer_req.language in settings.SUPPORTED_LANGUAGES else "mr-IN"
+    raw_req_lang = offer_req.language or "auto"
+    req_language = raw_req_lang if raw_req_lang in ("mr-IN", "hi-IN", "en-IN", "auto") else "auto"
 
     # 2. Initialize or fetch UnifiedSession
     session = session_store.get(session_id)
     if not session:
+        default_lang = req_language if req_language in settings.SUPPORTED_LANGUAGES else "mr-IN"
         session = UnifiedSession(
             session_id=session_id,
-            default_language=req_language,
+            default_language=default_lang,
             client_ip=client_ip
         )
+        session.requested_language = req_language
         session_store.save(session)
+    else:
+        session.requested_language = req_language
 
     # 3. Configure PeerConnection with public STUN
     config = RTCConfiguration(
@@ -150,7 +188,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 data = json.loads(message) if isinstance(message, str) else {}
                 mtype = data.get("type")
                 if mtype in ("interrupt", "user_speaking"):
-                    outbound_audio_track.flush()
+                    outbound_audio_track.flush(force=True)
                     session.interrupt()
                     _send_dc_message({"type": "interrupted", "status": "listening"})
                 elif mtype == "reset":
@@ -182,7 +220,8 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         _send_dc_message({
             "type": "transcript",
             "role": "user",
-            "text": query_text
+            "text": query_text,
+            "language": session.current_language
         })
 
         # Step B: Tier 1 Deterministic Context Engine
@@ -192,8 +231,19 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
             "stage": "nlu"
         })
         nlu_start = time.perf_counter()
-        ctx_response = context_engine.process_turn(session.session_id, query_text)
-        response_text = ctx_response.get("text", "")
+        ctx_response = context_engine.process_turn(session.session_id, query_text, language=session.current_language)
+        if ctx_response.get("intent") == "ambient_noise" or ctx_response.get("ignore_playback"):
+            logger.info(f"WebRTC: Silently ignoring ambient chatter: '{query_text}'")
+            if session.history and session.history[-1].get("content") == query_text:
+                session.history.pop()
+            _send_dc_message({
+                "type": "status",
+                "status": "listening"
+            })
+            return
+
+        response_text = ctx_response.get("chat_text") or ctx_response.get("speech_text") or ctx_response.get("text", "")
+        spoken_text = ctx_response.get("speech_text") or format_text_for_speech(response_text, lang=session.current_language)
         map_action = ctx_response.get("map_action")
         handled_deterministically = ctx_response.get("handled_deterministically", True)
 
@@ -207,15 +257,17 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
             try:
                 llm_out = await llm_client.generate_response(
                     messages=session.history,
-                    language=session.current_language
+                    language_code=session.current_language
                 )
                 if llm_out and llm_out.strip():
                     response_text = clean_text_for_voice(llm_out)
+                    spoken_text = format_text_for_speech(response_text, lang=session.current_language)
             except Exception as e:
                 logger.error(f"WebRTC LLM tool calling failed: {e}")
 
         if not response_text:
             response_text = "मला समजले नाही. कृपया पुन्हा सांगा."
+            spoken_text = response_text
 
         nlu_latency_ms = (time.perf_counter() - nlu_start) * 1000
 
@@ -223,7 +275,8 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         _send_dc_message({
             "type": "transcript",
             "role": "assistant",
-            "text": response_text
+            "text": response_text,
+            "language": session.current_language
         })
 
         if map_action:
@@ -243,14 +296,20 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         audio_bytes = None
         try:
             tts_res = await tts_client.synthesize(
-                text=response_text,
+                text=spoken_text,
                 language_code=session.current_language,
                 include_raw_bytes=True
             )
             audio_bytes = tts_res.get("audio_bytes")
-            if not audio_bytes and tts_res.get("audio_base64"):
+            audio_base64 = tts_res.get("audio_base64")
+            if not audio_bytes and audio_base64:
                 try:
-                    audio_bytes = base64.b64decode(tts_res["audio_base64"])
+                    audio_bytes = base64.b64decode(audio_base64)
+                except Exception:
+                    pass
+            elif not audio_base64 and audio_bytes:
+                try:
+                    audio_base64 = base64.b64encode(audio_bytes).decode("ascii")
                 except Exception:
                     pass
 
@@ -260,6 +319,15 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 _send_dc_message({
                     "type": "tts_cache_hit",
                     "saved_characters": len(response_text)
+                })
+
+            # Send full-fidelity audio over DataChannel for instant, foolproof browser playback
+            if audio_base64:
+                _send_dc_message({
+                    "type": "audio",
+                    "audio": audio_base64,
+                    "format": tts_res.get("format", "audio/mp3"),
+                    "turn_id": curr_turn
                 })
 
             if audio_bytes:
@@ -289,10 +357,21 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
             handled_deterministically=handled_deterministically
         )
 
-        _send_dc_message({
-            "type": "status",
-            "status": "listening"
-        })
+        queued_duration = outbound_audio_track.queued_duration_seconds
+        if queued_duration > 0:
+            async def _switch_to_listening_after_playback(duration: float, turn: int):
+                await asyncio.sleep(duration)
+                if outbound_audio_track.active_utterance_id == str(turn) or outbound_audio_track.is_queue_empty():
+                    _send_dc_message({
+                        "type": "status",
+                        "status": "listening"
+                    })
+            asyncio.create_task(_switch_to_listening_after_playback(queued_duration, curr_turn))
+        else:
+            _send_dc_message({
+                "type": "status",
+                "status": "listening"
+            })
 
     # 6. Inbound Media Track Consumption & AI Intelligence Pipeline
     @pc.on("track")
@@ -301,12 +380,18 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         if track.kind == "audio":
             async def on_speech_started():
                 """Instant Barge-In: Flushes outbound queue and drops pending TTS."""
-                outbound_audio_track.flush()
-                session.interrupt()
-                _send_dc_message({
-                    "type": "interrupted",
-                    "status": "listening"
-                })
+                if outbound_audio_track.is_playing:
+                    if outbound_audio_track.in_grace_period(1.2):
+                        logger.info("Ignoring VAD barge-in during assistant playback grace period (1.2s).")
+                        return
+
+                discarded = outbound_audio_track.flush(force=True)
+                if discarded > 0:
+                    session.interrupt()
+                    _send_dc_message({
+                        "type": "interrupted",
+                        "status": "listening"
+                    })
 
             async def on_utterance_complete(wav_bytes: bytes):
                 """Processes complete speech utterance through CityLinc 3-Tier AI."""
@@ -319,15 +404,32 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                     "stage": "stt"
                 })
 
-                # Sarvam STT Transcription
+                # Sarvam STT Transcription:
+                # If requested_language is "auto", pass "unknown" so Saaras v4's multilingual decoder
+                # recognizes Marathi, Hindi, and English natively without forced phonetic distortion.
+                req_lang = getattr(session, "requested_language", "auto")
+                stt_lang = "unknown" if req_lang in ("auto", "unknown") else session.current_language
+
                 stt_start = time.perf_counter()
                 try:
                     stt_res = await stt_client.transcribe(
                         audio_bytes=wav_bytes,
-                        language_code=session.current_language,
+                        language_code=stt_lang,
                         mime_type="audio/wav"
                     )
                     transcript = (stt_res.get("transcript") or "").strip()
+                    detected_lang = stt_res.get("language_code")
+                    if detected_lang and detected_lang in settings.SUPPORTED_LANGUAGES:
+                        if detected_lang != session.current_language:
+                            prev_lang = session.current_language
+                            session.current_language = detected_lang
+                            logger.info(f"WebRTC language switched: {prev_lang} -> {detected_lang}")
+                            _send_dc_message({
+                                "type": "language_switched",
+                                "language": detected_lang,
+                                "previous_language": prev_lang,
+                                "reason": "speech_detection"
+                            })
                 except Exception as ex:
                     logger.error(f"WebRTC STT Error: {ex}")
                     transcript = ""
@@ -348,9 +450,10 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 track=track,
                 on_speech_started=on_speech_started,
                 on_utterance_complete=on_utterance_complete,
-                speech_energy_threshold=480.0,
-                silence_duration_ms=400,
-                min_speech_duration_ms=260
+                speech_energy_threshold=240.0,
+                silence_duration_ms=750,
+                min_speech_duration_ms=80,
+                preroll_duration_ms=350
             )
             connection_meta["inbound_receiver"] = receiver
             receiver.start()
@@ -430,7 +533,8 @@ async def close_webrtc_session(session_id: str):
 async def get_webrtc_status():
     """Returns real-time status of WebRTC gateway and active sessions."""
     return {
-        "status": "ready",
+        "status": "ready" if HAS_AIORTC else "unavailable",
+        "has_aiortc": HAS_AIORTC,
         "active_webrtc_sessions": len(_active_peer_connections),
         "protocol": "WHEP (Gathered SDP)",
         "hardware_aec": True,

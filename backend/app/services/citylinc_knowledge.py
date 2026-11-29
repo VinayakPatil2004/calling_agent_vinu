@@ -26,7 +26,13 @@ DEVANAGARI_DIGITS = {
 
 # Common place name aliases mapping Marathi / Hindi / English colloquial terms to normalized search tokens
 LOCATION_ALIASES: Dict[str, List[str]] = {
-    "cbs": ["cbs", "सीबीएस", "सी.बी.एस.", "central bus stand", "मध्यवर्ती बस स्थानक", "mela bus stand", "मेला", "मेळा", "मेळा स्टँड", "मेळा बस स्थानक", "mela stand"],
+    "cbs": [
+        "cbs", "सीबीएस", "सी.बी.एस.", "central bus stand", "मध्यवर्ती बस स्थानक", "mela bus stand", "मेला", "मेळा", "मेळा स्टँड", "मेळा बस स्थानक", "mela stand",
+        "सी बी एस", "सी. बी. एस.", "सी.बी.एस", "सी बी एस.", "c.b.s.", "c b s", "cbs stand", "cbs bus stand",
+        "सीव्हीएस", "सीव्हीएसएस", "सी व्ही एस", "सी व्हि एस", "cvs", "c v s",
+        "सिरीयस", "सिरियस", "सीरियस", "सीडीएस", "सिडीएस", "सिबियस", "सीबिएस", "सिबिएस",
+        "old cbs", "जुने सीबीएस", "जुना सीबीएस", "जुनं सीबीएस", "जुन्या सीबीएस"
+    ],
     "trimbak": ["trimbak", "trimbakeshwar", "त्र्यंबक", "त्र्यंबकेश्वर", "त्र्यंबकेश्वरला"],
     "gangapur": ["gangapur", "गंगापूर", "गंगापूर गाव", "gangapur gaon"],
     "pathardi": ["pathardi", "पाथर्डी", "पाथर्डी गाव", "pathardi gaon", "pathardi phata"],
@@ -52,7 +58,7 @@ LOCATION_ALIASES: Dict[str, List[str]] = {
     "mohadi": ["mohadi", "मोहाडी"],
     "kbt circle": ["kbt circle", "kbt", "k b t circle", "k.b.t. circle", "kbt chowk", "केबीटी सर्कल", "केबीटी", "के बी टी सर्कल", "केबीटी चौक"],
     "anandavalli": ["anandavalli", "aanandavalli", "आनंदवल्ली", "आनंदवली", "anandwali", "आनंद वल्ली"],
-    "ccm": ["ccm", "city centre mall", "सिटी सेंटर मॉल", "सीसीएम", "city center mall", "सिटी सेन्टर मॉल"],
+    "ccm": ["ccm", "city centre mall", "सिटी सेंटर मॉल", "सीसीएम", "city center mall", "सिटी सेन्टर मॉल", "सी सी एन", "सी.सी.एन.", "ccn", "c c n", "सीसीएन", "सी एस एम", "सी.एस.एम.", "csm", "c s m", "सीएसएम"],
     "abt circle": ["abt circle", "abt", "एबीटी सर्कल", "एबीटी", "abb circle", "abb", "एबीबी सर्कल", "एबीबी"],
     "thatte nagar": ["thatte nagar", "थत्ते नगर", "thattenagar"],
     "vidya vikas circle": ["vidya vikas circle", "विद्या विकास सर्कल", "vidya vikas"],
@@ -78,6 +84,241 @@ LOCATION_ALIASES: Dict[str, List[str]] = {
     "sula": ["sula", "sula vineyards", "सुला वाइनयार्ड", "सुला वाइनयार्ड्स", "सुला", "गोवर्धन", "govardhan"],
     "thakkar bazaar": ["thakkar bazaar", "ठक्कर बाजार", "नवीन सीबीएस", "new cbs"]
 }
+
+def normalize_transit_acronyms(text: str) -> str:
+    """
+    Normalizes spaced or dotted transit acronyms into canonical tokens with suffix preservation.
+    e.g. 'सी बी एस' / 'सी. बी. एस.' / 'सी व्ही एस' -> 'सीबीएस'
+         'सी बी एसला' -> 'सीबीएसला'
+         'सी बी एसवरून' / 'सी बी एसवरनं' -> 'सीबीएसवरून'
+         'के बी टी' / 'के.बी.टी.' -> 'केबीटी'
+         'के बी टीला' -> 'केबीटीला'
+         'सी सी एम' / 'सी.सी.एम.' -> 'सीसीएम'
+         'ए बी बी' -> 'एबीबी'
+         'ए बी टी' -> 'एबीटी'
+         'बी वाय के' -> 'बीवायके'
+         'के के वाघ' -> 'केके वाघ'
+         'एन एम सी' -> 'एनएमसी'
+         'एस टी' -> 'एसटी'
+         'c b s' / 'c.b.s.' -> 'cbs'
+    """
+    if not text:
+        return ""
+    out = text
+    sfx = r'(?:(ला|कडे|पर्यंत|वरून|वरनं|वरन|हून|तून|च्या|ने|शी))?'
+    acronym_patterns = [
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])सी[\s\.]*(?:बी|व्ही)[\s\.]*एस[एस]?[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'सीबीएस\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])(?:टी[\s\.]*बी[\s\.]*एस|टिबीएस|टीबीएस)[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'सीबीएस\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])के[\s\.]*बी[\s\.]*टी[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'केबीटी\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])सी[\s\.]*(?:सी[\s\.]*(?:एम|एन)|एस[\s\.]*एम)[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'सीसीएम\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])ए[\s\.]*बी[\s\.]*बी[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'एबीबी\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])ए[\s\.]*बी[\s\.]*टी[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'एबीटी\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])बी[\s\.]*वाय[\s\.]*के[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'बीवायके\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])के[\s\.]*के[\s\.]*वाघ{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'केके वाघ\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])एन[\s\.]*एम[\.]*सी[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'एनएमसी\1'),
+        (rf'(?<![a-zA-Z0-9\u0900-\u097F])एस[\s\.]*टी[\.]?{sfx}(?![a-zA-Z0-9\u0900-\u097F])', r'एसटी\1'),
+        (r'(?<![a-zA-Z0-9\u0900-\u097F])c[\s\.]*b[\s\.]*s[\.]?(?![a-zA-Z0-9\u0900-\u097F])', 'cbs'),
+        (r'(?<![a-zA-Z0-9\u0900-\u097F])t[\s\.]*b[\s\.]*s[\.]?(?![a-zA-Z0-9\u0900-\u097F])', 'cbs'),
+        (r'(?<![a-zA-Z0-9\u0900-\u097F])k[\s\.]*b[\s\.]*t[\.]?(?![a-zA-Z0-9\u0900-\u097F])', 'kbt'),
+        (r'(?<![a-zA-Z0-9\u0900-\u097F])c[\s\.]*c[\s\.]*m[\.]?(?![a-zA-Z0-9\u0900-\u097F])', 'ccm'),
+    ]
+    for pat, rep in acronym_patterns:
+        out = re.sub(pat, rep, out, flags=re.IGNORECASE)
+    return out
+
+
+def normalize_stt_phonetics(text: str) -> str:
+    """
+    Normalizes frequent acoustic / phonetic misrecognitions from Sarvam STT.
+    e.g.
+    - 'past information' / 'last information' / 'class information' -> 'pass information'
+    - 'student past' / 'student last' / 'student class' -> 'student pass'
+    - 'मला सेटलिंगबद्दल' / 'सेटलिंक' -> 'मला सिटीलिंकबद्दल' / 'सिटीलिंक'
+    - 'settling' / 'setlink' -> 'CityLinc'
+    - 'टीबीएस' / 'tbs' -> 'सीबीएस' / 'cbs'
+    - 'नाशिक रोडवरनं' -> 'नाशिक रोडवरून'
+    - 'सीबीएससी' -> 'सीबीएस ते'
+    - 'प्रत्येक टीबीएस' -> 'सीबीएस ते'
+    """
+    if not text:
+        return ""
+    out = text
+
+    # 1. Telephony acoustic mishearing of CBS as TBS / Sirius / CDS
+    out = re.sub(r'(?<![a-zA-Z0-9\u0900-\u097F])(?:टी[\s\.]*बी[\s\.]*एस|टिबीएस|टीबीएस)(?![a-zA-Z0-9\u0900-\u097F])', 'सीबीएस', out, flags=re.IGNORECASE)
+    out = re.sub(r'\bt[\s\.]*b[\s\.]*s[\.]?\b', 'cbs', out, flags=re.IGNORECASE)
+    # Telephony acoustic mishearing of CBS as सिरीयस / सिरियस / सीडीएस / सिबियस
+    out = re.sub(
+        r'(?<![a-zA-Z0-9\u0900-\u097F])(?:सिरीयस|सिरियस|सीरियस|सीडीएस|सिडीएस|सिबियस|सीबिएस|सिबिएस)(?:(ला|कडे|पर्यंत|वरून|वरनं|वरन|हून|तून|च्या|ने|शी))?(?![a-zA-Z0-9\u0900-\u097F])',
+        r'सीबीएस\1',
+        out,
+        flags=re.IGNORECASE
+    )
+
+    # 2. Colloquial spoken Marathi postposition 'वरनं' / 'वरन' -> 'वरून'
+    out = re.sub(r'(?<=[a-zA-Z0-9\u0900-\u097F])\s*वर(?:नं|न)(?![a-zA-Z0-9\u0900-\u097F])', ' वरून', out)
+    out = re.sub(r'\bवर(?:नं|न)\b', 'वरून', out)
+
+    # 3. Telephony STT acoustic merges: 'सीबीएससी' / 'सीबीएस सी' -> 'सीबीएस ते'
+    out = re.sub(r'(?<![\u0900-\u097F])(?:सीबीएससी|सीबीएस\s*सी)(?![\u0900-\u097F])', 'सीबीएस ते', out)
+    # Acoustic misrecognition of 'सीबीएस ते' as 'प्रत्येक टीबीएस' / 'प्रत्येक सीबीएस'
+    out = re.sub(r'(?<![\u0900-\u097F])प्रत्येक\s+(?:सीबीएस|टीबीएस)(?![\u0900-\u097F])', 'सीबीएस ते', out)
+
+    # 4. Sarvam STT mishearing CityLinc as settling / setlink / सेटलिंक / सेटलींग / सेटलिंग
+    out = re.sub(r'(?<![\u0900-\u097F])(?:सेटलिंक|सेटलींग|सेटलींक|सेट्लिंक|सैटलिंक|सेटलिंग|सेटलिङ्ग)', 'सिटीलिंक', out)
+    out = re.sub(r'\b(?:settling|setlink|setling)\b', 'CityLinc', out, flags=re.IGNORECASE)
+
+    # 5. Misrecognition of 'pass' as past / last / class in transit pass context
+    out = re.sub(r'\b(?:i\s+need|want|give\s+me|tell\s+me\s+about|get)\s+(?:a\s+)?(?:past|last|class)\b', r'i need pass', out, flags=re.IGNORECASE)
+    out = re.sub(r'\b(?:past|last|class)\s+(information|info|details|card|counter|rates?|price|concession)\b', r'pass \1', out, flags=re.IGNORECASE)
+    out = re.sub(r'\b(student|monthly|daily|concession)\s+(?:past|last|class)\b', r'\1 pass', out, flags=re.IGNORECASE)
+    out = re.sub(r'\b(?:past|last|class)\s+(kiti|chahiye|pahije|kadhyacha|apply)\b', r'pass \1', out, flags=re.IGNORECASE)
+    out = re.sub(r'^(?:past|last|class)\s+(information|info|details)[\.\?!]?$', r'pass \1', out, flags=re.IGNORECASE)
+    out = re.sub(r'^(?:past|last|class)[\.\?!]?$', 'pass', out, flags=re.IGNORECASE)
+
+    # 5B. Telephony acoustic mishearing of Marathi 'पास' as पाच / 5 / ५ / टास्क / परमिशन / 5 तारखेला
+    out = re.sub(r'\bपाच\s+वाजता\s+परमिशन\b', 'पासबद्दल माहिती', out)
+    out = re.sub(r'\b(?:स्वागतपत्र|पत्र)\s+जे\s+लागतात\b', 'कागदपत्रे जे लागतात', out)
+    out = re.sub(r'\b(?:कोणत्या|कोणत्याही)\s+(?:टास्क|5|५|पाच)(?:साठी|ला|त)?\b', 'कोणत्या पाससाठी', out)
+    out = re.sub(r'\b(?:डॉक्युमेंट|कागदपत्र|कागदपत्रे)\s+(?:कोणत्या\s+)?(?:टास्क|5|५|पाच|तारखेला)(?:साठी|ला|त|लागतात)?\b', 'कागदपत्रे कोणत्या पाससाठी लागतात', out)
+    out = re.sub(r'\b5\s*तारखेला\b', 'पाससाठी', out)
+    out = re.sub(r'(?<![\u0900-\u097F])(?:टास्क|टास्कसाठी|टास्कला)(?![\u0900-\u097F])', 'पाससाठी', out)
+    out = re.sub(r'^\s*(?:5|५|पाच)\.?\s*$', 'पास', out)
+    out = re.sub(r'\b(?:pass|पास|पस)\s+(?:इन्फॉर्मेशन|माहिती|details)\s+(?:देईन|द्या|दे)\b', 'पासबद्दल माहिती द्या', out)
+
+    # 6. Canonicalize transit acronyms with inflection preservation
+    out = normalize_transit_acronyms(out)
+    return out
+
+
+INTERCITY_DESTINATIONS: Dict[str, Dict[str, Any]] = {
+    "पुणे": {
+        "display_name_mr": "पुणे",
+        "display_name_hi": "पुणे",
+        "display_name_en": "Pune",
+        "patterns": [r'(?<![\u0900-\u097F])(?:पुणे|पुण्या(?:ला|स|कडे|साठी)|pune|poona)(?![\u0900-\u097F])']
+    },
+    "मुंबई": {
+        "display_name_mr": "मुंबई",
+        "display_name_hi": "मुंबई",
+        "display_name_en": "Mumbai",
+        "patterns": [r'(?<![\u0900-\u097F])(?:मुंबई(?:ला|कडे|साठी)?|mumbai|bombay)(?!\s*(?:नाका|नाक्या|naka))']
+    },
+    "दिल्ली": {
+        "display_name_mr": "दिल्ली",
+        "display_name_hi": "दिल्ली",
+        "display_name_en": "Delhi",
+        "patterns": [r'(?<![\u0900-\u097F])(?:दिल्ली(?:ला|कडे|साठी)?|delhi|new\s*delhi)(?![\u0900-\u097F])']
+    },
+    "शिर्डी": {
+        "display_name_mr": "शिर्डी",
+        "display_name_hi": "शिर्डी",
+        "display_name_en": "Shirdi",
+        "patterns": [r'(?<![\u0900-\u097F])(?:शिर्डी(?:ला|कडे|साठी)?|shirdi)(?![\u0900-\u097F])']
+    },
+    "छत्रपती संभाजीनगर": {
+        "display_name_mr": "छत्रपती संभाजीनगर (औरंगाबाद)",
+        "display_name_hi": "छत्रपती संभाजीनगर (औरंगाबाद)",
+        "display_name_en": "Chhatrapati Sambhajinagar (Aurangabad)",
+        "patterns": [r'(?<![\u0900-\u097F])(?:संभाजीनगर(?:ला|कडे|साठी)?|औरंगाबाद(?:ला|कडे|साठी)?|aurangabad|sambhajinagar)(?![\u0900-\u097F])']
+    },
+    "नागपूर": {
+        "display_name_mr": "नागपूर",
+        "display_name_hi": "नागपूर",
+        "display_name_en": "Nagpur",
+        "patterns": [r'(?<![\u0900-\u097F])(?:नागपूर(?:ला|कडे|साठी)?|nagpur)(?![\u0900-\u097F])']
+    },
+    "ठाणे": {
+        "display_name_mr": "ठाणे",
+        "display_name_hi": "ठाणे",
+        "display_name_en": "Thane",
+        "patterns": [r'(?<![\u0900-\u097F])(?:ठाणे|ठाण्या(?:ला|साठी)|thane)(?![\u0900-\u097F])']
+    },
+    "कल्याण": {
+        "display_name_mr": "कल्याण",
+        "display_name_hi": "कल्याण",
+        "display_name_en": "Kalyan",
+        "patterns": [r'(?<![\u0900-\u097F])(?:कल्याण(?:ला|साठी)?|kalyan)(?![\u0900-\u097F])']
+    },
+    "धुळे": {
+        "display_name_mr": "धुळे",
+        "display_name_hi": "धुळे",
+        "display_name_en": "Dhule",
+        "patterns": [r'(?<![\u0900-\u097F])(?:धुळे|धुळ्या(?:ला|कडे|साठी)|dhule)(?![\u0900-\u097F])']
+    },
+    "जळगाव": {
+        "display_name_mr": "जळगाव",
+        "display_name_hi": "जळगाव",
+        "display_name_en": "Jalgaon",
+        "patterns": [r'(?<![\u0900-\u097F])(?:जळगाव(?:ला|कडे|साठी)?|jalgaon)(?![\u0900-\u097F])']
+    },
+    "कोल्हापूर": {
+        "display_name_mr": "कोल्हापूर",
+        "display_name_hi": "कोल्हापूर",
+        "display_name_en": "Kolhapur",
+        "patterns": [r'(?<![\u0900-\u097F])(?:कोल्हापूर(?:ला|साठी)?|kolhapur)(?![\u0900-\u097F])']
+    },
+    "सोलापूर": {
+        "display_name_mr": "सोलापूर",
+        "display_name_hi": "सोलापूर",
+        "display_name_en": "Solapur",
+        "patterns": [r'(?<![\u0900-\u097F])(?:सोलापूर(?:ला|साठी)?|solapur)(?![\u0900-\u097F])']
+    },
+    "गोवा": {
+        "display_name_mr": "गोवा",
+        "display_name_hi": "गोवा",
+        "display_name_en": "Goa",
+        "patterns": [r'(?<![\u0900-\u097F])(?:गोवा|गोव्या(?:ला|साठी)|goa)(?![\u0900-\u097F])']
+    },
+    "सुरत": {
+        "display_name_mr": "सुरत",
+        "display_name_hi": "सूरत",
+        "display_name_en": "Surat",
+        "patterns": [r'(?<![\u0900-\u097F])(?:सुरत(?:ला)?|सूरत|surat)(?![\u0900-\u097F])']
+    },
+    "अहमदाबाद": {
+        "display_name_mr": "अहमदाबाद",
+        "display_name_hi": "अहमदाबाद",
+        "display_name_en": "Ahmedabad",
+        "patterns": [r'(?<![\u0900-\u097F])(?:अहमदाबाद(?:ला)?|ahmedabad)(?![\u0900-\u097F])']
+    },
+    "मालेगाव": {
+        "display_name_mr": "मालेगाव",
+        "display_name_hi": "मालेगांव",
+        "display_name_en": "Malegaon",
+        "patterns": [r'(?<![\u0900-\u097F])(?:मालेगाव(?:ला)?|मालेगांव|malegaon)(?![\u0900-\u097F])']
+    },
+    "मनमाड": {
+        "display_name_mr": "मनमाड",
+        "display_name_hi": "मनमाड",
+        "display_name_en": "Manmad",
+        "patterns": [r'(?<![\u0900-\u097F])(?:मनमाड(?:ला)?|manmad)(?![\u0900-\u097F])']
+    },
+    "नाशिकबाहेर": {
+        "display_name_mr": "नाशिकबाहेर",
+        "display_name_hi": "नाशिक से बाहर",
+        "display_name_en": "outside Nashik",
+        "patterns": [r'(?<![\u0900-\u097F])(?:बाहेर\s*गाव|बाहेरगाव|परगाव|outstation|intercity|एसटी\s*बस|लालपरी|msrtc|st\s*bus)(?![\u0900-\u097F])']
+    }
+}
+
+
+def detect_intercity_destination(text: str) -> Optional[Dict[str, Any]]:
+    """
+    Checks if query mentions an out-of-domain / intercity destination outside Nashik.
+    Returns destination info dict if matched, None otherwise.
+    Safeguard: Distinguishes 'Mumbai Naka' (local Nashik stop) from 'Mumbai' (city).
+    """
+    norm = text.lower().strip()
+    has_mumbai_naka = bool(re.search(r'(?:मुंबई\s*नाका|मुंबई\s*नाक्या|mumbai\s*naka)', norm))
+
+    for city_key, city_data in INTERCITY_DESTINATIONS.items():
+        if city_key == "मुंबई" and has_mumbai_naka:
+            continue
+        for pat in city_data["patterns"]:
+            if re.search(pat, norm, re.IGNORECASE):
+                return city_data
+    return None
 
 
 class CityLincKnowledgeService:
@@ -341,7 +582,18 @@ class CityLincKnowledgeService:
         text_norm = self.normalize_transit_text(user_text)
 
         # -------------------------------------------------------------
-        # 1. Bus Pass Queries
+        # 0. Authoritative Hybrid Policy Engine Match (Granular verified policies)
+        # -------------------------------------------------------------
+        try:
+            from backend.app.services.hybrid_policy_engine import hybrid_policy_engine
+            pol_res = hybrid_policy_engine.match(user_text, language=language)
+            if pol_res.matched and pol_res.handled_deterministically and pol_res.answer_text:
+                return pol_res.answer_text
+        except Exception:
+            pass
+
+        # -------------------------------------------------------------
+        # 1. Bus Pass Queries (Fallback if no granular policy matched)
         # -------------------------------------------------------------
         is_pass_query = any(w in text_norm for w in [
             "pass", "पास", "सवलत", "concession", "विद्यार्थी", "student", "भाडे", "दर", "किंमत", "rate", "ticket", "किराया"
@@ -488,13 +740,54 @@ class CityLincKnowledgeService:
     def retrieve_relevant_context(self, user_query: str) -> str:
         """
         Compact retrieval engine for generative LLM context injection.
-        Extracts only the top matching routes and timetable snippets (< 200 tokens).
-        Never dumps the entire 8 MB dataset to the LLM.
+        Extracts relevant routes, timetable, pass counters, payments, helpline, and policy snippets.
+        Never dumps the entire dataset to the LLM (< 250 tokens).
         """
-        text_norm = self.normalize_transit_text(user_query)
-        rnos = self.extract_route_numbers(text_norm)
+        text_norm = self.normalize_transit_text(user_query).lower()
         snippets = []
 
+        # Check in-memory hybrid policy engine first for verified atomic policy rules
+        try:
+            from backend.app.services.hybrid_policy_engine import hybrid_policy_engine
+            pol_res = hybrid_policy_engine.match(user_query)
+            if pol_res.matched and pol_res.context_snippet:
+                snippets.append(pol_res.context_snippet)
+        except Exception:
+            pass
+
+        # 1. Bus Pass Issuance & Counter Locations
+        if any(w in text_norm for w in ["pass", "पास", "काढू", "काढायचा", "मिळेल", "मिळतो", "कसा", "कुठून", "कुठे", "काउंटर", "केंद्र", "कंडक्टर"]):
+            snippets.append(
+                "Bus Pass Policy: १ दिवसाचा ओपन पास (₹११०) थेट चालत्या बसमध्ये वाहकाकडून (Conductor) किंवा सीबीएस, निमाणी बस स्थानक काउंटरवरून रोख किंवा UPI द्वारे मिळतो (कागदपत्रांची गरज नाही). "
+                "मासिक पास (₹२,१००), विद्यार्थी पास (५०% सवलत) आणि इतर पासेस सीबीएस (CBS), निमाणी (Nimani), नाशिक रोड (Nashik Road) येथील अधिकृत पास केंद्रांवर मिळतात (विद्यार्थ्यांना बोनाफाईड आवश्यक)."
+            )
+
+        # 2. Digital Payments & UPI
+        if any(w in text_norm for w in ["phonepe", "gpay", "google pay", "paytm", "upi", "qr", "गुगल पे", "गुगलपे", "फोनपे", "पेटीएम", "कॅश", "कॅशलेस", "पैसे", "पेमेंट", "चलो कार्ड"]):
+            snippets.append(
+                "Payment Policy: सिटीलिंक बसेसमध्ये सर्व वाहकांकडे (Conductors) इलेक्ट्रॉनिक तिकीट मशिनवर UPI QR कोड उपलब्ध असतो (PhonePe, Google Pay, Paytm). रोख रक्कम (Cash) आणि चलो स्मार्ट कार्डही स्वीकारले जाते."
+            )
+
+        # 3. Helpline & Lost Baggage
+        if any(w in text_norm for w in ["हेल्पलाइन", "तक्रार", "कम्प्लेंट", "विसर", "हरवल", "गहाळ", "फोन", "पर्स", "कंट्रोल रूम", "helpline", "lost"]):
+            snippets.append(
+                "Helpline & Lost Property: टोल-फ्री हेल्पलाइन १८०० २३३ ००८८ (1800 233 0088) किंवा ०२५३-२५७८५००. जुने सीबीएस (मेळा बसस्थानक) व निमाणी येथील नियंत्रण कक्षात (Control Room) थेट संपर्क साधता येतो."
+            )
+
+        # 4. Luggage & Baggage Rules
+        if any(w in text_norm for w in ["लगेज", "सामान", "बॅग", "वस्तू", "luggage", "baggage"]):
+            snippets.append(
+                "Luggage Rules: १५ किलोपर्यंतचे वैयक्तिक सामान मोफत आहे. त्याहून अधिक किंवा मोठ्या सामानासाठी बालकाचे तिकीट (५०% भाडे) आकारले जाते. धोकादायक किंवा ज्वलनशील वस्तू नेण्यास बंदी आहे."
+            )
+
+        # 5. Operating Hours & Night Bus
+        if any(w in text_norm for w in ["रात्री", "पहाटे", "सकाळी", "वेळ", "कधीपर्यंत", "चालू", "सुरू", "नाईट", "night", "hours"]):
+            snippets.append(
+                "Operating Hours: सिटीलिंक बसेस सकाळी ५:३० ते रात्री ११:३० पर्यंत मुख्य मार्गांवर (सीबीएस, नाशिक रोड, पंचवटी, सातपूर, अंबड) धावतात."
+            )
+
+        # 6. Route Numbers & Schedule Matching
+        rnos = self.extract_route_numbers(text_norm)
         if rnos:
             for rno in rnos[:2]:
                 routes = self.routes_by_number.get(rno, [])
@@ -506,7 +799,7 @@ class CityLincKnowledgeService:
                         f"Route {rno} (ID: {r.get('routeid')}, {r.get('routetype')}): {r.get('routename')}. Schedule: {time_summary}. Stops: {len(r.get('stops', []))}."
                     )
 
-        if not snippets:
+        if len(snippets) < 2:
             # Check destination matches
             for canonical, aliases in LOCATION_ALIASES.items():
                 if any(a in text_norm for a in aliases):
@@ -535,7 +828,15 @@ CORE RULES:
    - If English (en-IN): Respond in concise, friendly English.
 2. Keep responses brief, spoken-friendly, and direct (1-3 sentences max). Commuters are listening to voice audio!
 3. If timetable information for a specific route is absent in the official records (such as routes 6625, 6784, 7007, 6664), state that the route exists but official departure times are pending operator confirmation. Do NOT invent fake departure times.
-4. Current detected user language is: {current_language}.
+4. If the user input is an acknowledgment, confirmation, or greeting (e.g. 'हो', 'बरं', 'होय', 'ठीक आहे', 'ok', 'yes', 'बरं सर'):
+   Acknowledge warmly and ask how you can help:
+   "होय, सांगा! आपल्याला नाशिकमधील कोणत्या बस मार्ग, वेळ किंवा पासची माहिती हवी आहे?"
+5. If the user speech is unclear, fragmented, background noise, or filler (e.g. 'त्याच्यामुळे सगळी'):
+   DO NOT repeat the noisy phrase and DO NOT say "मला आपल्या ... या प्रश्नाबद्दल".
+   Politely ask:
+   "मला समजले नाही. कृपया आपल्याला कोणत्या थांब्यावरून कुठे जायचे आहे किंवा कोणत्या बसची माहिती हवी आहे ते सांगा."
+6. NEVER wrap random background noise words inside quotes or repeat them back to the user.
+7. Current detected user language is: {current_language}.
 """
 
 

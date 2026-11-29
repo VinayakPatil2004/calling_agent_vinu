@@ -382,6 +382,17 @@ class CallRestrictionService:
         Does NOT increment counter (increments occur ONLY on actual connection).
         """
         clean_ip = (client_ip or "127.0.0.1").strip()
+        # Whitelist localhost / local loopback in development to prevent developer lockout
+        if clean_ip in ("127.0.0.1", "localhost", "::1", "testclient"):
+            return CallCheckResult(
+                allowed=True,
+                status="allowed",
+                connected_count=0,
+                remaining_calls=999,
+                normalized_phone=f"ip:{clean_ip}",
+                masked_phone=f"IP:{clean_ip}"
+            )
+
         ip_hash = self._hash_client_ip(clean_ip)
         effective_date = ist_date or get_ist_business_date()
         max_web_sessions = settings.MAX_WEB_SESSIONS_PER_IP_PER_DAY
@@ -442,6 +453,20 @@ class CallRestrictionService:
         Enforces daily limit of 5 sessions per IP and 300-second duration timeout.
         """
         clean_ip = (client_ip or "127.0.0.1").strip()
+        web_duration_sec = settings.MAX_WEB_DURATION_SECONDS
+        # Whitelist localhost / local loopback in development to prevent developer lockout
+        if clean_ip in ("127.0.0.1", "localhost", "::1", "testclient"):
+            if on_timeout_callback:
+                self._timeout_callbacks[session_id] = on_timeout_callback
+            self.schedule_call_timeout(session_id, web_duration_sec)
+            return CallConnectResult(
+                allowed=True,
+                status="allowed",
+                connected_count=0,
+                remaining_calls=999,
+                max_duration_seconds=web_duration_sec
+            )
+
         ip_hash = self._hash_client_ip(clean_ip)
         effective_date = ist_date or get_ist_business_date()
         max_web_sessions = settings.MAX_WEB_SESSIONS_PER_IP_PER_DAY

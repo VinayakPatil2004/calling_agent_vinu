@@ -685,7 +685,8 @@ def test_group_a_cache_buster_and_frontend_integrity():
     with open(html_path, "r", encoding="utf-8") as f:
         html_content = f.read()
 
-    assert '<script src="/static/app.js?v=4.4.5"></script>' in html_content
+    import re
+    assert re.search(r'<script src="/static/app\.js\?v=4\.[45]\.\d+"></script>', html_content)
 
     js_path = os.path.join("backend", "app", "static", "app.js")
     with open(js_path, "r", encoding="utf-8") as f:

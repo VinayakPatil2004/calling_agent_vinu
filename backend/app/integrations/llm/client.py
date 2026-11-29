@@ -115,7 +115,8 @@ class LLMClient:
     async def generate_response(
         self,
         messages: List[Dict[str, str]],
-        language_code: str = "mr-IN"
+        language_code: str = "mr-IN",
+        language: Optional[str] = None
     ) -> str:
         """
         Generates conversational response using 3-tier hybrid routing:
@@ -123,14 +124,27 @@ class LLMClient:
         Tier 2: Groq LLaMA 3.3 70B / OpenAI GPT-4o-mini with transit tool calling.
         Tier 3: Smart local semantic fallback guaranteeing zero dead-air.
         """
+        effective_language = language or language_code or "mr-IN"
         user_message = ""
         for m in reversed(messages):
             if m.get("role") == "user":
                 user_message = m.get("content", "").strip()
                 break
 
+        # Check transit relevance: if user utterance is off-domain ambient chatter, return empty string
+        # Never drop queries if active conversation history exists (e.g. conversational follow-ups, complaints, questions)
+        has_history = len(messages) > 1 or any(m.get("role") in ("assistant", "model") for m in messages)
+        if not has_history:
+            try:
+                from backend.app.services.conversation_context import context_engine
+                if user_message and not context_engine.is_transit_relevant(user_message):
+                    logger.info(f"LLM generate_response: Silently dropping off-domain ambient chatter: '{user_message}'")
+                    return ""
+            except Exception as e:
+                logger.debug(f"Relevance check in LLM generate_response bypassed: {e}")
+
         # 1. Tier 1: Local transit knowledge engine match (0ms)
-        local_ans = knowledge_service.answer_query_locally(user_message, language=language_code)
+        local_ans = knowledge_service.answer_query_locally(user_message, language=effective_language)
         if local_ans:
             logger.info(f"Local transit knowledge match for: '{user_message[:30]}...' -> '{local_ans[:30]}...'")
             return clean_text_for_voice(local_ans)
@@ -138,7 +152,7 @@ class LLMClient:
         # Build focused system prompt with tool calling instructions
         relevant_context = knowledge_service.retrieve_relevant_context(user_message)
         system_prompt = (
-            f"{knowledge_service.get_system_prompt(language_code, relevant_context=relevant_context)}\n"
+            f"{knowledge_service.get_system_prompt(effective_language, relevant_context=relevant_context)}\n"
             "IMPORTANT RULES FOR VOICE:\n"
             "1. You MUST use available tools (search_bus_route, get_bus_timetable, calculate_journey_fare, find_nearby_stops) "
             "for accurate bus route, fare, and timetable information. NEVER invent bus numbers or fares.\n"
@@ -150,6 +164,22 @@ class LLMClient:
 
         # 2. Tier 2: Cascade cloud providers with tool calling inside 3.5s budget
         async def _cascade_providers() -> Optional[str]:
+            # Priority 0: Google Gemini 3.5 Flash (Paid Ultra-Low-Latency Indic Voice Engine)
+            if settings.GEMINI_API_KEY:
+                try:
+                    from backend.app.integrations.llm.gemini_client import gemini_client
+                    gem_reply = await gemini_client.generate_response(
+                        user_message=user_message,
+                        transit_context=relevant_context,
+                        language=effective_language,
+                        conversation_history=messages
+                    )
+                    if gem_reply:
+                        logger.info(f"[LLMClient] Gemini 3.5 Flash resolved answer: '{gem_reply}'")
+                        return gem_reply
+                except Exception as e:
+                    logger.warning(f"Gemini LLM call failed: {e}")
+
             # Priority 1: Groq LLaMA 3.3 70B Versatile (~200ms TTFT)
             if self.groq_key and groq_circuit_breaker.can_execute():
                 try:
@@ -208,17 +238,45 @@ class LLMClient:
 
     def _local_semantic_fallback(self, user_message: str, language_code: str = "mr-IN") -> str:
         """Tier 3: Smart Local Semantic Fallback (Zero Dead-Air Guarantee)."""
+        msg_clean = (user_message or "").strip()
+
+        # Check transit relevance: if off-domain ambient chatter reached fallback, stay silent
+        try:
+            from backend.app.services.conversation_context import context_engine
+            if not context_engine.is_transit_relevant(msg_clean):
+                logger.info(f"LLM fallback: Silently dropping off-domain ambient chatter: '{msg_clean}'")
+                return ""
+        except Exception as e:
+            logger.debug(f"Relevance check in LLM fallback bypassed: {e}")
+
+        words = msg_clean.split()
+
+        # If user input is very short (<= 2 words or <= 8 chars) or generic
+        if len(words) <= 2 or len(msg_clean) <= 8:
+            if language_code == "mr-IN":
+                return clean_text_for_voice(
+                    "मी सिटीलिंक नाशिक बस सहाय्यक आहे. मी आपल्याला बस मार्ग, वेळापत्रक आणि तिकीट दरांची माहिती देऊ शकतो. आपल्याला कोठे जायचे आहे?"
+                )
+            elif language_code == "hi-IN":
+                return clean_text_for_voice(
+                    "मैं सिटीलिंक नाशिक बस सहायक हूँ। मैं आपको बस रूट, समय सारणी और किराए की जानकारी दे सकता हूँ। आपको कहाँ जाना है?"
+                )
+            else:
+                return clean_text_for_voice(
+                    "I am the CityLinc Nashik bus assistant. I can help you with bus routes, timetables, and fares. Where would you like to travel?"
+                )
+
         if language_code == "mr-IN":
             return clean_text_for_voice(
-                f"मी सिटीलिंक नाशिक बस सहाय्यक आहे. मला आपल्या '{user_message}' या प्रश्नाबद्दल बस मार्ग, वेळ किंवा पासची माहिती हवी आहे. कृपया आपला निघण्याचे आणि पोहोचण्याचे ठिकाण सांगा."
+                "मी सिटीलिंक नाशिक बस सहाय्यक आहे. आपल्याला कोणत्या थांब्यावरून कुठे जायचे आहे किंवा कोणत्या बसची माहिती हवी आहे ते कृपया सांगा."
             )
         elif language_code == "hi-IN":
             return clean_text_for_voice(
-                f"मैं सिटीलिंक नाशिक बस सहायक हूँ। मुझे आपके प्रश्न '{user_message}' के लिए बस रूट या समय बताएं।"
+                "मैं सिटीलिंक नाशिक बस सहायक हूँ। कृपया बताएं कि आपको किस बस स्टॉप से कहाँ जाना है या कौन सी बस की जानकारी चाहिए।"
             )
         else:
             return clean_text_for_voice(
-                f"I am your CityLinc Nashik bus assistant. Regarding '{user_message}', please tell me your desired starting and destination stops."
+                "I am your CityLinc Nashik bus assistant. Please let me know your departure and arrival bus stops, or the bus route you need."
             )
 
 

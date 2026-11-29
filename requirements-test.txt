@@ -1,0 +1,8 @@
+# ==============================================================================
+# CityLinc Calling Agent — Test Suite Dependencies
+# (Installs cleanly on top of requirements-base.txt without WebRTC / PyAV)
+# ==============================================================================
+-r requirements-base.txt
+pytest>=8.0.0
+pytest-asyncio>=0.23.0
+anyio>=4.0.0

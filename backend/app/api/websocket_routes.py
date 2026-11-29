@@ -390,6 +390,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
                 # Register message in session (updates session.current_language to detected_lang while preserving history)
                 current_turn = session.add_user_message(transcript, language=detected_lang)
+                logger.info(f"[{session.session_id[:8]}] [Turn {current_turn}] User: '{transcript}' [Lang: {detected_lang}]")
 
                 # Check if user interrupted while we were processing
                 if session.is_interrupted or current_turn != session.current_turn_id:
@@ -407,8 +408,15 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 else:
                     await websocket.send_json({"type": "status", "status": "thinking", "stage": "context"})
                     ctx_turn = context_engine.process_turn(session.session_id, transcript, language=detected_lang)
+                    if ctx_turn.get("intent") == "ambient_noise" or ctx_turn.get("ignore_playback"):
+                        logger.info(f"WebSocket: Silently ignoring ambient chatter: '{transcript}'")
+                        if session.history and session.history[-1].get("content") == transcript:
+                            session.history.pop()
+                        await websocket.send_json({"type": "status", "status": "listening"})
+                        continue
+
                     if ctx_turn["handled_deterministically"]:
-                        reply = ctx_turn["response_text"]
+                        reply = ctx_turn.get("chat_text") or ctx_turn.get("speech_text") or ctx_turn["response_text"]
                         speech_text = ctx_turn.get("speech_text") or format_text_for_speech(reply, lang=detected_lang)
                         if ctx_turn.get("map_action"):
                             await websocket.send_json({
@@ -436,6 +444,8 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     continue
 
                 # Send Assistant transcript to UI
+                is_det = ctx_turn.get("handled_deterministically", False) if "ctx_turn" in locals() and isinstance(ctx_turn, dict) else False
+                logger.info(f"[{session.session_id[:8]}] [Turn {current_turn}] Assistant: '{reply}' [Deterministic: {is_det}]")
                 await websocket.send_json({
                     "type": "transcript",
                     "role": "assistant",

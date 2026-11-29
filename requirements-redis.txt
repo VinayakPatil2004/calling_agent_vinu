@@ -1,0 +1,5 @@
+# ==============================================================================
+# CityLinc Calling Agent — Multi-Worker Redis Cluster Dependencies
+# (Required for Clustered Multi-Worker Uvicorn Deployments)
+# ==============================================================================
+redis>=5.0.0

@@ -18,6 +18,7 @@ from backend.app.services.transit_tools import (
     clean_text_for_voice
 )
 from backend.app.integrations.llm.client import LLMClient
+from backend.app.core.config import settings
 from backend.app.services.conversation_context import context_engine
 
 
@@ -144,12 +145,13 @@ def test_7_conversation_context_handled_deterministically_flag():
 
 
 @pytest.mark.asyncio
-async def test_8_tier3_local_semantic_fallback():
+async def test_8_tier3_local_semantic_fallback(monkeypatch):
     """
     Acceptance Criterion 7:
     When cloud API keys are absent or fail, Tier 3 local semantic fallback provides
     a helpful spoken Marathi response with zero dead-air.
     """
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
     client = LLMClient()
     # Force cloud keys to empty string to test Tier 3 fallback
     client.groq_key = ""

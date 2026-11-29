@@ -120,10 +120,10 @@ def number_to_marathi_words(n: int) -> str:
         rem_str = MARATHI_NUMS.get(rem, str(rem))
         return f"{h_str} {rem_str}"
 
-    if 1000 <= n < 10000:
+    if 1000 <= n < 100000:
         th = n // 1000
         rem = n % 1000
-        th_word = MARATHI_NUMS.get(th, str(th)) + " हजार"
+        th_word = (MARATHI_NUMS.get(th) or number_to_marathi_words(th)) + " हजार"
         if rem == 0:
             return th_word
         return f"{th_word} {number_to_marathi_words(rem)}"
@@ -149,10 +149,10 @@ def number_to_hindi_words(n: int) -> str:
         rem_str = HINDI_NUMS.get(rem, str(rem))
         return f"{h_str} {rem_str}"
 
-    if 1000 <= n < 10000:
+    if 1000 <= n < 100000:
         th = n // 1000
         rem = n % 1000
-        th_word = HINDI_NUMS.get(th, str(th)) + " हज़ार"
+        th_word = (HINDI_NUMS.get(th) or number_to_hindi_words(th)) + " हज़ार"
         if rem == 0:
             return th_word
         return f"{th_word} {number_to_hindi_words(rem)}"
@@ -332,18 +332,44 @@ def format_text_for_speech(text: str, lang: str = "mr-IN") -> str:
 
     res = text
 
-    # 1. Currency: ₹20 or ₹ 20
-    def repl_curr(m):
-        val = int(m.group(1))
-        return format_currency(val, lang)
-    res = re.sub(r'₹\s*(\d+)', repl_curr, res)
-    res = re.sub(r'(\d+)\s*रुपये', lambda m: format_currency(int(m.group(1)), lang), res)
+    # Clean directional GTFS artifacts like (U), (D), (Up), (Down)
+    res = re.sub(r'\s*\([UDud]\)', '', res)
+    res = re.sub(r'\s*\(\s*[UDud]\s*\)', '', res)
+    res = re.sub(r'\s*\((?:Up|Down|up|down)\)', '', res, flags=re.IGNORECASE)
+
+    DEVANAGARI_DIGITS_MAP = str.maketrans("०१२३४५६७८९", "0123456789")
+
+    def _parse_int_str(s: str) -> int:
+        clean = s.replace(",", "").strip().translate(DEVANAGARI_DIGITS_MAP)
+        return int(clean)
+
+    # 1. Currency: ₹20, ₹ 20, ₹2,100, ₹२,१००, or 2100 रुपये
+    def repl_curr_symbol(m):
+        raw_val = m.group(1)
+        try:
+            val = _parse_int_str(raw_val)
+            return format_currency(val, lang)
+        except Exception:
+            return m.group(0)
+
+    res = re.sub(r'₹\s*([0-9०-९]+(?:,[0-9०-९]+)*)', repl_curr_symbol, res)
+
+    def repl_curr_word(m):
+        raw_val = m.group(1)
+        try:
+            val = _parse_int_str(raw_val)
+            return format_currency(val, lang)
+        except Exception:
+            return m.group(0)
+
+    res = re.sub(r'([0-9०-९]+(?:,[0-9०-९]+)*)\s*(?:रुपये|रुपया|rupees?|rs\.?)', repl_curr_word, res, flags=re.IGNORECASE)
 
     # 2. Timing: e.g. 08:36 or 14:15 followed by वाजता/बजे or standalone
     def repl_time_post(m):
         t_str = m.group(1)
-        return format_time_natural(t_str, lang)
+        return format_time_natural(t_str, lang) + " "
     res = re.sub(r'(\d{1,2}:\d{2})\s*(?:वाजता|बजे)?', repl_time_post, res)
+    res = re.sub(r'\s{2,}', ' ', res)
 
     # 3. Route mentions & lists: 'मार्ग 101', 'थेट बस मार्ग: 131, 331, 331A', 'रूट 202', 'Route 101', 'बस क्रमांक 331'
     def repl_route_list(m):

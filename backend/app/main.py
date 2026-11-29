@@ -19,6 +19,7 @@ from backend.app.api.voicelink_routes import router as voicelink_router
 from backend.app.api.webrtc_routes import router as webrtc_router
 from backend.app.services.citylinc_knowledge import knowledge_service
 from backend.app.services.call_restriction_service import call_restriction_service
+from backend.app.services.policy_broadcast import policy_broadcast_service
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -31,8 +32,26 @@ async def lifespan(app: FastAPI):
     logger.info(f"CityLinc Knowledge Loaded: {len(knowledge_service.timetables)} timetable trips across {len(knowledge_service.routes_by_id)} route records ({len(knowledge_service.known_rnos)} unique route numbers), {len(knowledge_service.unique_station_ids)} stations.")
     recovered_calls = call_restriction_service.recover_active_call_timeouts()
     logger.info(f"Phase 4.5 Call Restriction Service: Max {settings.MAX_CONNECTED_CALLS_PER_DAY} calls/day (IST), {settings.MAX_CALL_DURATION_SECONDS}s max duration | Recovered {recovered_calls} active calls.")
+    await policy_broadcast_service.start()
+    if policy_broadcast_service.is_configured:
+        ready = await policy_broadcast_service.wait_until_ready(timeout=settings.POLICY_BROADCAST_READY_TIMEOUT)
+        if not ready:
+            health = policy_broadcast_service.get_health_status()
+            error_msg = (
+                f"[Startup Fail-Closed] Clustered Worker {policy_broadcast_service.worker_id} failed to establish "
+                f"Redis Pub/Sub subscription and failed to achieve full readiness (subscription & authoritative generation reconciliation) "
+                f"within {settings.POLICY_BROADCAST_READY_TIMEOUT}s. "
+                f"Multi-worker policy consistency cannot be guaranteed (health={health}). Failing startup."
+            )
+            logger.critical(error_msg)
+            raise RuntimeError(error_msg)
+        logger.info(
+            f"[Startup Verified] Clustered Worker {policy_broadcast_service.worker_id} ready. "
+            f"Subscription confirmed and authoritative generation ({policy_broadcast_service.engine.current_generation_id}) verified."
+        )
     logger.info("=" * 60)
     yield
+    await policy_broadcast_service.stop()
     logger.info(f"Shutting down {settings.PROJECT_NAME}")
 
 app = FastAPI(
@@ -42,12 +61,30 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS Configuration
+# Admin API Key Gate: enforce strong secret in production and staging environments
+if settings.ENVIRONMENT in ("production", "staging"):
+    if settings.is_insecure_admin_key:
+        raise ValueError(
+            "[Security] Startup rejected: Missing or insecure POLICY_ADMIN_API_KEY in production/staging environment. "
+            "Configure a strong, random key (>= 16 characters) without dummy placeholders in secret store."
+        )
+
+# CORS Configuration: restrict to allowed origins or enforce fail-closed in production
+cors_origins = settings.ALLOWED_ORIGINS
+if settings.ENVIRONMENT == "production":
+    if not cors_origins or "*" in cors_origins:
+        raise ValueError(
+            "[Security] Production startup rejected: Wildcard ('*') or empty ALLOWED_ORIGINS "
+            "is not permitted in production environment. Configure explicit trusted domains in ALLOWED_ORIGINS."
+        )
+elif not cors_origins or "*" in cors_origins:
+    logger.warning("[Security] Development/Staging mode: Wildcard or unconstrained CORS active.")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=cors_origins if cors_origins else ["*"],
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
