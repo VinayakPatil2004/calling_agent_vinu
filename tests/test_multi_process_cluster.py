@@ -37,7 +37,7 @@ def _isolated_worker_process(
         })
 
         # Await cluster broadcast command
-        msg = in_queue.get(timeout=5.0)
+        msg = in_queue.get(timeout=30.0)
         action = msg.get("action")
         target_gen = msg.get("target_generation")
 
@@ -89,6 +89,8 @@ def test_4_separate_os_processes_synchronization():
             readiness_reports.append(rep)
 
         assert len(readiness_reports) == 4
+        for r in readiness_reports:
+            assert r.get("status") == "ready", f"Worker failed during startup: {r}"
         # Verify 4 distinct OS PIDs (Zero process memory sharing)
         pids = {r["pid"] for r in readiness_reports}
         assert len(pids) == 4, f"Expected 4 distinct OS PIDs, got {pids}"

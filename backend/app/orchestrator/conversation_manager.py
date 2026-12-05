@@ -52,6 +52,10 @@ class ConversationManager:
             self.sessions[sid] = session
         return session
 
+    def get_session(self, session_id: str) -> Optional[ConversationSession]:
+        """Retrieves an existing session if present, else None."""
+        return self.store.get(session_id)
+
     def remove_session(self, session_id: str) -> None:
         """Cleans up a session when WebSocket closes."""
         self.store.delete(session_id)

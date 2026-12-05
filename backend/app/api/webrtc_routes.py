@@ -46,6 +46,7 @@ from backend.app.services.conversation_context import context_engine
 from backend.app.services.transit_tools import clean_text_for_voice
 from backend.app.services.session_store import UnifiedSession, session_store
 from backend.app.services.call_restriction_service import WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR
+from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 from backend.app.services.live_debug_recorder import live_inspector
 from backend.app.database.call_storage import call_storage
 
@@ -268,6 +269,18 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         if not response_text:
             response_text = "मला समजले नाही. कृपया पुन्हा सांगा."
             spoken_text = response_text
+
+        cmp_res = maybe_create_voice_complaint(
+            call_id=session.session_id,
+            intent=ctx_response.get("intent"),
+            user_text=query_text,
+            language=session.current_language,
+            channel="webrtc_voice",
+            ctx_session=context_engine.get_context(session.session_id),
+        )
+        response_text, spoken_text = apply_voice_complaint_result(
+            response_text, spoken_text, cmp_res, session.current_language, format_text_for_speech
+        )
 
         nlu_latency_ms = (time.perf_counter() - nlu_start) * 1000
 

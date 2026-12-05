@@ -199,7 +199,23 @@ async def test_call_evaluator_closed_loop_flow():
 
 
 def test_supervisor_rest_endpoints():
-    """Verify REST API endpoints for supervisor monitoring and 1-click HITL approval."""
+    """Verify REST API endpoints for supervisor monitoring and 1-click HITL approval with Admin JWT."""
+    from backend.app.core.admin_auth import hash_password
+
+    call_storage.create_admin_user(
+        username="hitl_supervisor",
+        full_name="HITL Supervisor",
+        password_hash=hash_password("HitlSup@2026!"),
+        role="CALL_REVIEWER",
+        is_active=True,
+    )
+    login_resp = client.post(
+        "/api/admin/auth/login",
+        json={"username": "hitl_supervisor", "password": "HitlSup@2026!"},
+    )
+    assert login_resp.status_code == 200, login_resp.text
+    headers = {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
+
     # 1. Seed a pending correction
     test_key = f"hitl_test_{uuid.uuid4().hex[:4]}"
     corr_id = call_storage.save_semantic_correction(
@@ -212,14 +228,14 @@ def test_supervisor_rest_endpoints():
     )
 
     # 2. GET /api/telephony/exotel/corrections/pending
-    resp_pend = client.get("/api/telephony/exotel/corrections/pending")
+    resp_pend = client.get("/api/telephony/exotel/corrections/pending", headers=headers)
     assert resp_pend.status_code == 200
     pend_data = resp_pend.json()
     assert pend_data["status"] == "success"
     assert any(c["correction_id"] == corr_id for c in pend_data["pending_corrections"])
 
     # 3. POST /api/telephony/exotel/corrections/{correction_id}/approve (1-Click Approval)
-    resp_appr = client.post(f"/api/telephony/exotel/corrections/{corr_id}/approve")
+    resp_appr = client.post(f"/api/telephony/exotel/corrections/{corr_id}/approve", headers=headers)
     assert resp_appr.status_code == 200
     appr_data = resp_appr.json()
     assert appr_data["status"] == "success"
@@ -229,13 +245,13 @@ def test_supervisor_rest_endpoints():
     assert call_storage.get_semantic_correction(test_key)["status"] == "approved"
 
     # 4. POST /api/telephony/exotel/corrections/{correction_id}/reject (1-Click Rejection)
-    resp_rej = client.post(f"/api/telephony/exotel/corrections/{corr_id}/reject")
+    resp_rej = client.post(f"/api/telephony/exotel/corrections/{corr_id}/reject", headers=headers)
     assert resp_rej.status_code == 200
     rej_data = resp_rej.json()
     assert rej_data["status"] == "success"
     assert call_storage.get_semantic_correction(test_key)["status"] == "rejected"
 
     # 5. GET /api/telephony/exotel/evaluations
-    resp_eval = client.get("/api/telephony/exotel/evaluations?limit=10")
+    resp_eval = client.get("/api/telephony/exotel/evaluations?limit=10", headers=headers)
     assert resp_eval.status_code == 200
     assert resp_eval.json()["status"] == "success"

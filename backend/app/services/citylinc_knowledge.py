@@ -169,7 +169,7 @@ def normalize_stt_phonetics(text: str) -> str:
     out = re.sub(r'\b(?:settling|setlink|setling)\b', 'CityLinc', out, flags=re.IGNORECASE)
 
     # 5. Misrecognition of 'pass' as past / last / class in transit pass context
-    out = re.sub(r'\b(?:i\s+need|want|give\s+me|tell\s+me\s+about|get)\s+(?:a\s+)?(?:past|last|class)\b', r'i need pass', out, flags=re.IGNORECASE)
+    out = re.sub(r'\b(?:i\s+need|want|give\s+me|tell\s+me\s+about|get)\s+(?:a\s+)?(?:past|last|class)(?!\s*(?:bus|stop|station|time|route)\b)\b', r'i need pass', out, flags=re.IGNORECASE)
     out = re.sub(r'\b(?:past|last|class)\s+(information|info|details|card|counter|rates?|price|concession)\b', r'pass \1', out, flags=re.IGNORECASE)
     out = re.sub(r'\b(student|monthly|daily|concession)\s+(?:past|last|class)\b', r'\1 pass', out, flags=re.IGNORECASE)
     out = re.sub(r'\b(?:past|last|class)\s+(kiti|chahiye|pahije|kadhyacha|apply)\b', r'pass \1', out, flags=re.IGNORECASE)
@@ -177,12 +177,57 @@ def normalize_stt_phonetics(text: str) -> str:
     out = re.sub(r'^(?:past|last|class)[\.\?!]?$', 'pass', out, flags=re.IGNORECASE)
 
     # 5B. Telephony acoustic mishearing of Marathi 'पास' as पाच / 5 / ५ / टास्क / परमिशन / 5 तारखेला
+    # and 'कागदपत्र' / 'कागदपत्रे' as 'स्वागतपत्र' / 'स्वागतपत्रे' / 'स्वागत पत्र'
+
+    # (a) Normalization of 'स्वागतपत्र' -> 'कागदपत्र' (with full suffix preservation: स्वागतपत्रे, स्वागतपत्रांची, etc.)
+    out = re.sub(
+        r'(?<![\u0900-\u097F])स्वागत\s*पत्र(े|ांची|ांसाठी|ांबद्दल|ांविषयी|ाची|ाचे|ा)?(?![\u0900-\u097F])',
+        r'कागदपत्र\1',
+        out
+    )
+    out = re.sub(r'\b(?:कागदपत्र|पत्र)\s+जे\s+लागतात\b', 'कागदपत्रे जे लागतात', out)
+
+    # (b) Normalization of 'टास्क' -> 'पास' (with postpositions: टास्कसाठी -> पाससाठी, टास्कला -> पासला, टास्कबद्दल -> पासबद्दल, etc.)
+    out = re.sub(
+        r'(?<![\u0900-\u097F])टास्क(साठी|ला|बद्दल|विषयी|चा|ची|चे|च्या|त)?(?![\u0900-\u097F])',
+        r'पास\1',
+        out
+    )
+
+    # (c) Normalization of 'पाच' -> 'पास' in transit pass contexts (preserving genuine numerical uses like 'पाच वाजता', 'पाच रुपये')
     out = re.sub(r'\bपाच\s+वाजता\s+परमिशन\b', 'पासबद्दल माहिती', out)
-    out = re.sub(r'\b(?:स्वागतपत्र|पत्र)\s+जे\s+लागतात\b', 'कागदपत्रे जे लागतात', out)
-    out = re.sub(r'\b(?:कोणत्या|कोणत्याही)\s+(?:टास्क|5|५|पाच)(?:साठी|ला|त)?\b', 'कोणत्या पाससाठी', out)
-    out = re.sub(r'\b(?:डॉक्युमेंट|कागदपत्र|कागदपत्रे)\s+(?:कोणत्या\s+)?(?:टास्क|5|५|पाच|तारखेला)(?:साठी|ला|त|लागतात)?\b', 'कागदपत्रे कोणत्या पाससाठी लागतात', out)
     out = re.sub(r'\b5\s*तारखेला\b', 'पाससाठी', out)
-    out = re.sub(r'(?<![\u0900-\u097F])(?:टास्क|टास्कसाठी|टास्कला)(?![\u0900-\u097F])', 'पाससाठी', out)
+    out = re.sub(r'\b(?:कोणत्या|कोणत्याही)\s+(?:5|५|पाच)(?:साठी|ला|त)?\b', 'कोणत्या पाससाठी', out)
+    out = re.sub(r'\b(?:डॉक्युमेंट|कागदपत्र|कागदपत्रे)\s+(?:कोणत्या\s+)?(?:5|५|पाच|तारखेला)(?:साठी|ला|त|लागतात)?\b', 'कागदपत्रे कोणत्या पाससाठी लागतात', out)
+
+    # Preceding pass modifiers with 'पाच': e.g., 'विद्यार्थी पाच', 'स्टुडंट पाच', 'मंथली पाच', 'दैनिक पाच', 'डेली पाच'
+    out = re.sub(
+        r'(?<![\u0900-\u097F])(विद्यार्थी|विद्यार्थ्यांचा|स्टुडंट|student|मंथली|monthly|दैनिक|daily|कॉलेज|शाळा|शालेय|ज्येष्ठ\s*नागरिक|सवलत|concession)\s+पाच(?![\u0900-\u097F])',
+        r'\1 पास',
+        out,
+        flags=re.IGNORECASE
+    )
+
+    # Following pass verbs / nouns with 'पाच': e.g. 'पाच काढायचा', 'पाच हवा', 'पाच पाहिजे', 'पाच दर', 'पाच केंद्र', 'पाच फॉर्म'
+    out = re.sub(
+        r'(?<![\u0900-\u097F])पाच\s+(काढायचा|काढायची|काढायचे|काढावा|काढायचं|मिळेल|हवा|हवी|हवे|पाहिजे|मिळवायचा|कसा|कुठे|कुठून|फॉर्म|केंद्र|सेंटर|काउंटर|दर|फी|भाडे|सवलत|नियम|माहिती|डॉक्युमेंट|कागदपत्र|कागदपत्रे)(?![\u0900-\u097F])',
+        r'पास \1',
+        out
+    )
+
+    # Postpositions on 'पाच' (unless followed by रुपये / मिनिट / वाजता): 'पाचबद्दल', 'पाचविषयी', 'पाचसाठी'
+    out = re.sub(
+        r'(?<![\u0900-\u097F])पाच(बद्दल|विषयी|साठी)(?!\s*(?:रुपये|रु|मिनिट|वाजता))',
+        r'पास\1',
+        out
+    )
+    out = re.sub(
+        r'(?<![\u0900-\u097F])पाच\s+(बद्दल|विषयी|साठी)(?![\u0900-\u097F])',
+        r'पास \1',
+        out
+    )
+
+    # Standalone 'पाच' / '५' / '5' -> 'पास'
     out = re.sub(r'^\s*(?:5|५|पाच)\.?\s*$', 'पास', out)
     out = re.sub(r'\b(?:pass|पास|पस)\s+(?:इन्फॉर्मेशन|माहिती|details)\s+(?:देईन|द्या|दे)\b', 'पासबद्दल माहिती द्या', out)
 
@@ -298,7 +343,7 @@ INTERCITY_DESTINATIONS: Dict[str, Dict[str, Any]] = {
         "display_name_mr": "नाशिकबाहेर",
         "display_name_hi": "नाशिक से बाहर",
         "display_name_en": "outside Nashik",
-        "patterns": [r'(?<![\u0900-\u097F])(?:बाहेर\s*गाव|बाहेरगाव|परगाव|outstation|intercity|एसटी\s*बस|लालपरी|msrtc|st\s*bus)(?![\u0900-\u097F])']
+        "patterns": [r'(?<![a-zA-Z\u0900-\u097F])(?:बाहेर\s*गाव|बाहेरगाव|परगाव|outstation|intercity|एसटी\s*बस|लालपरी|msrtc|st\s*bus)(?![a-zA-Z\u0900-\u097F])']
     }
 }
 
@@ -591,49 +636,6 @@ class CityLincKnowledgeService:
                 return pol_res.answer_text
         except Exception:
             pass
-
-        # -------------------------------------------------------------
-        # 1. Bus Pass Queries (Fallback if no granular policy matched)
-        # -------------------------------------------------------------
-        is_pass_query = any(w in text_norm for w in [
-            "pass", "पास", "सवलत", "concession", "विद्यार्थी", "student", "भाडे", "दर", "किंमत", "rate", "ticket", "किराया"
-        ])
-        if is_pass_query and not any(w in text_norm for w in ["बस", "मार्ग", "रूट", "route"]):
-            if "student" in text_norm or "विद्यार्थी" in text_norm or "छात्र" in text_norm:
-                if language == "mr-IN":
-                    return (
-                        "सिटीलिंक विद्यार्थी पास (Student Pass): ३० दिवसांच्या पाससाठी ५०% सवलत आहे, "
-                        "आणि ९० दिवसांच्या पाससाठी ६६.६०% सवलत मिळते. हा पास नाशिक शहरात सर्वसामान्य बस प्रवासासाठी वैध आहे."
-                    )
-                elif language == "hi-IN":
-                    return (
-                        "सिटीलिंक छात्र पास (Student Pass): ३० दिनों के पास पर ५०% की छूट मिलती है, "
-                        "और ९० दिनों के पास पर ६६.६०% की छूट है। यह पास नाशिक शहर में मान्य है।"
-                    )
-                else:
-                    return (
-                        "CityLinc Student Pass offers 50% concession for 30 days duration and "
-                        "66.60% concession for 90 days duration for travel across Nashik city buses."
-                    )
-
-            if language == "mr-IN":
-                return (
-                    "सिटीलिंक नाशिक बस पासचे दर: १ दिवसाचा ओपन-एन्डेड पास ₹११०, ७ दिवस ₹५३०, "
-                    "३० दिवस ₹२,१००, ९० दिवस ₹५,२५०, आणि १८० दिवस ₹९,४५० आहे. "
-                    "विद्यार्थ्यांना ३० दिवसांसाठी ५०% व ९० दिवसांसाठी ६६.६% सवलत मिळते."
-                )
-            elif language == "hi-IN":
-                return (
-                    "सिटीलिंक नाशिक बस पास के दर: १ दिन का ओपन पास ₹११०, ७ दिन ₹५३०, "
-                    "३० दिन ₹२,१००, ९० दिन ₹५,२५०, और १८० दिन ₹९,४५० है। "
-                    "विद्यार्थियों को ३० दिनों के लिए ५०% और ९० दिनों के लिए ६६.६% की छूट है।"
-                )
-            else:
-                return (
-                    "CityLinc Nashik Bus Pass rates: 1-Day Open Pass is ₹110, 7-Day is ₹530, "
-                    "30-Day is ₹2,100, 90-Day is ₹5,250, and 180-Day is ₹9,450. "
-                    "Student passes get 50% concession for 30 days and 66.6% for 90 days."
-                )
 
         # -------------------------------------------------------------
         # 2. Direct Route ID Lookup (e.g. Route ID 5463, Route ID 6625)

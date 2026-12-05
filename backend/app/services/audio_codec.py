@@ -140,6 +140,72 @@ def wav_to_pcm(wav_bytes: bytes) -> Tuple[bytes, int]:
         return frames, sample_rate
 
 
+def decode_audio_to_pcm16(audio_bytes: bytes, target_rate: int = 16000) -> Tuple[bytes, int]:
+    """
+    Decodes WAV or encoded audio (e.g. Edge-TTS MP3) into 16-bit signed mono PCM.
+    Fast-paths RIFF WAV headers via stdlib wave; falls back to PyAV for MP3/MPEG/etc.
+    """
+    if not audio_bytes:
+        return b"", target_rate
+    if len(audio_bytes) >= 4 and audio_bytes[:4] == b"RIFF":
+        return wav_to_pcm(audio_bytes)
+
+    try:
+        import av
+
+        pcm_chunks: List[bytes] = []
+        container = av.open(io.BytesIO(audio_bytes))
+        try:
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=target_rate)
+            for frame in container.decode(audio=0):
+                for resampled in resampler.resample(frame):
+                    pcm_chunks.append(bytes(resampled.planes[0]))
+            for resampled in resampler.resample(None):
+                pcm_chunks.append(bytes(resampled.planes[0]))
+        finally:
+            container.close()
+        return b"".join(pcm_chunks), target_rate
+    except ImportError:
+        import shutil
+        import subprocess
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            raise
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                "pipe:0",
+                "-f",
+                "s16le",
+                "-acodec",
+                "pcm_s16le",
+                "-ac",
+                "1",
+                "-ar",
+                str(target_rate),
+                "pipe:1",
+            ],
+            input=audio_bytes,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        return proc.stdout, target_rate
+
+
+def audio_bytes_to_wav(audio_bytes: bytes, target_rate: int = 16000) -> bytes:
+    """Normalizes WAV or MP3 audio bytes into a valid 16-bit mono RIFF WAV container."""
+    if len(audio_bytes) >= 4 and audio_bytes[:4] == b"RIFF":
+        return audio_bytes
+    pcm_bytes, srate = decode_audio_to_pcm16(audio_bytes, target_rate=target_rate)
+    return pcm_to_wav(pcm_bytes, sample_rate=srate)
+
+
 def chunk_pcma(pcma_bytes: bytes, chunk_size: int = 320) -> List[bytes]:
     """
     Splits PCMA audio bytes into uniform chunks for streaming to VoiceLink/Exotel.

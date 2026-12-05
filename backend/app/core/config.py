@@ -2,9 +2,11 @@
 Application configuration for CityLinc Multilingual Voice Agent.
 Loads configuration from backend/.env and system environment.
 """
+import hashlib
+import ipaddress
 import os
 from pathlib import Path
-from typing import List
+from typing import List, Optional, Tuple
 from dotenv import load_dotenv
 
 # Base paths
@@ -83,11 +85,72 @@ class Settings:
     POLICY_ADMIN_API_KEY: str = os.getenv("POLICY_ADMIN_API_KEY", "").strip()
     REDIS_URL: str = os.getenv("REDIS_URL", "").strip()
     POLICY_BROADCAST_READY_TIMEOUT: float = float(os.getenv("POLICY_BROADCAST_READY_TIMEOUT", "5.0"))
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development").lower()
+    _default_allowed_origins: str = (
+        ""
+        if os.getenv("ENVIRONMENT", "development").lower() in ("production", "staging")
+        else "http://localhost:3000,http://127.0.0.1:8000,http://localhost:8000,http://localhost:5173,http://127.0.0.1:5173"
+    )
     ALLOWED_ORIGINS: List[str] = [
-        x.strip() for x in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:8000,http://localhost:8000").split(",")
+        x.strip() for x in os.getenv("ALLOWED_ORIGINS", _default_allowed_origins).split(",")
         if x.strip()
     ]
-    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development").lower()
+    _default_allowed_hosts: str = (
+        ""
+        if os.getenv("ENVIRONMENT", "development").lower() in ("production", "staging")
+        else "localhost,127.0.0.1,testserver"
+    )
+    ALLOWED_HOSTS: List[str] = [
+        x.strip() for x in os.getenv("ALLOWED_HOSTS", _default_allowed_hosts).split(",")
+        if x.strip()
+    ]
+
+    # Admin Console Authentication, JWT & Bootstrap Defaults
+    VALID_ENVIRONMENTS = ("development", "staging", "production", "test")
+    ADMIN_JWT_MIN_LENGTH: int = 32
+    ADMIN_JWT_MIN_UNIQUE_CHARS: int = 8
+    ADMIN_JWT_SECRET: str = os.getenv("ADMIN_JWT_SECRET", "").strip()
+    ADMIN_JWT_ALGORITHM: str = "HS256"
+    ADMIN_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ADMIN_TOKEN_EXPIRE_MINUTES", "480"))
+    ADMIN_BOOTSTRAP_ENABLED: bool = os.getenv("ADMIN_BOOTSTRAP_ENABLED", "true").lower() == "true"
+    ADMIN_BOOTSTRAP_USERNAME: str = os.getenv("ADMIN_BOOTSTRAP_USERNAME", "admin").strip()
+    ADMIN_BOOTSTRAP_PASSWORD: str = os.getenv(
+        "ADMIN_BOOTSTRAP_PASSWORD",
+        "" if os.getenv("ENVIRONMENT", "development").lower() in ("production", "staging") else "CityLinc@Admin2026!",
+    ).strip()
+    ADMIN_BOOTSTRAP_EMAIL: str = os.getenv("ADMIN_BOOTSTRAP_EMAIL", "admin@citylinc.nmscdcl.in").strip()
+    ADMIN_BOOTSTRAP_FULL_NAME: str = os.getenv("ADMIN_BOOTSTRAP_FULL_NAME", "System Super Administrator").strip()
+
+    # Phase R2.4: Login Brute-Force Protection & Trusted Reverse Proxies
+    # Comma-separated IPs or CIDRs allowed to supply X-Forwarded-For / X-Real-IP headers.
+    # Empty by default so untrusted direct clients cannot spoof rate-limit IPs.
+    ADMIN_TRUSTED_PROXY_IPS: List[str] = [
+        x.strip() for x in os.getenv("ADMIN_TRUSTED_PROXY_IPS", "").split(",") if x.strip()
+    ]
+    # Loopback / ops bastion IPs exempt from cross-IP global account lockout DoS (still per-IP & pair limited)
+    ADMIN_LOGIN_BREAKGLASS_ALLOW_IPS: List[str] = [
+        x.strip() for x in os.getenv("ADMIN_LOGIN_BREAKGLASS_ALLOW_IPS", "127.0.0.1,::1").split(",") if x.strip()
+    ]
+    ADMIN_LOGIN_WINDOW_SECONDS: int = int(os.getenv("ADMIN_LOGIN_WINDOW_SECONDS", "900"))
+    ADMIN_LOGIN_IP_MAX_ATTEMPTS: int = int(os.getenv("ADMIN_LOGIN_IP_MAX_ATTEMPTS", "20"))
+    ADMIN_LOGIN_ACCOUNT_IP_MAX_ATTEMPTS: int = int(os.getenv("ADMIN_LOGIN_ACCOUNT_IP_MAX_ATTEMPTS", "5"))
+    ADMIN_LOGIN_ACCOUNT_GLOBAL_MAX_ATTEMPTS: int = int(os.getenv("ADMIN_LOGIN_ACCOUNT_GLOBAL_MAX_ATTEMPTS", "25"))
+    ADMIN_LOGIN_LOCKOUT_SECONDS: int = int(os.getenv("ADMIN_LOGIN_LOCKOUT_SECONDS", "900"))
+    ADMIN_LOGIN_ACCOUNT_GLOBAL_LOCKOUT_SECONDS: int = int(os.getenv("ADMIN_LOGIN_ACCOUNT_GLOBAL_LOCKOUT_SECONDS", "60"))
+    ADMIN_LOGIN_PROGRESSIVE_DELAY_ENABLED: bool = (
+        os.getenv("ADMIN_LOGIN_PROGRESSIVE_DELAY_ENABLED", "true").lower() == "true"
+    )
+    ADMIN_LOGIN_MAX_DELAY_SECONDS: float = float(os.getenv("ADMIN_LOGIN_MAX_DELAY_SECONDS", "3.0"))
+    ADMIN_LOGIN_RL_FAIL_CLOSED_ON_REDIS_OUTAGE: bool = (
+        os.getenv("ADMIN_LOGIN_RL_FAIL_CLOSED_ON_REDIS_OUTAGE", "false").lower() == "true"
+    )
+
+    # Phase J1 Gate 5: Controlled Pilot Governance Parameters
+    PILOT_MODE_ENABLED: bool = os.getenv("PILOT_MODE_ENABLED", "false").lower() == "true"
+    PILOT_AUTHORIZED_TOKEN: str = os.getenv("PILOT_AUTHORIZED_TOKEN", "").strip()
+    PILOT_DID: str = os.getenv("PILOT_DID", "02532990001").strip()
+    PILOT_MAX_CONCURRENCY: int = int(os.getenv("PILOT_MAX_CONCURRENCY", "2"))
+    PILOT_WHITELIST: str = os.getenv("PILOT_WHITELIST", "").strip()
 
     @property
     def has_policy_admin_key(self) -> bool:
@@ -102,6 +165,92 @@ class Settings:
             return True
         known_insecure = ("staging_policy_admin_key", "replace_in_vault", "change_me", "admin123", "secret", "password")
         return any(x in val for x in known_insecure)
+
+    @property
+    def is_valid_environment(self) -> bool:
+        """Returns True if ENVIRONMENT is an explicit recognized deployment mode."""
+        return self.ENVIRONMENT in self.VALID_ENVIRONMENTS
+
+    @property
+    def admin_jwt_secret_validation_error(self) -> Optional[str]:
+        """
+        Validates ADMIN_JWT_SECRET against HS256 cryptographic policy without revealing the secret.
+        Returns a descriptive reason string if invalid/weak, or None if valid.
+        Policy: non-empty, >= 32 chars (256-bit minimum for HS256), >= 8 distinct characters,
+        no placeholder substrings, and not the legacy deterministic path-derived digest.
+        """
+        val = (self.ADMIN_JWT_SECRET or "").strip()
+        if not val:
+            return "missing or empty"
+        if len(val) < self.ADMIN_JWT_MIN_LENGTH:
+            return f"shorter than {self.ADMIN_JWT_MIN_LENGTH} characters"
+        if len(set(val)) < self.ADMIN_JWT_MIN_UNIQUE_CHARS:
+            return "insufficient character diversity"
+        lowered = val.lower()
+        known_insecure = (
+            "replace_in_vault",
+            "change_me",
+            "changeme",
+            "admin123",
+            "secret",
+            "password",
+            "dev-insecure",
+            "your_",
+            "your-",
+            "dummy",
+            "example",
+            "placeholder",
+            "default",
+            "citylinc-dev-admin-jwt",
+        )
+        if any(x in lowered for x in known_insecure):
+            return "matches insecure placeholder policy"
+        legacy_path_digest = hashlib.sha256(f"citylinc-dev-admin-jwt:{ROOT_DIR}".encode("utf-8")).hexdigest()
+        if val == legacy_path_digest:
+            return "matches retired deterministic path digest"
+        return None
+
+    @property
+    def is_insecure_admin_jwt_secret(self) -> bool:
+        """Returns True if ADMIN_JWT_SECRET is missing, weak (<32 chars), or a known placeholder."""
+        return self.admin_jwt_secret_validation_error is not None
+
+    @property
+    def effective_admin_jwt_secret(self) -> str:
+        """
+        Returns the explicit HS256 signing secret for admin JWTs.
+        Always fails closed with ValueError when ENVIRONMENT is unrecognized or
+        ADMIN_JWT_SECRET fails cryptographic validation (no deterministic or implicit fallback).
+        """
+        if not self.is_valid_environment:
+            raise ValueError(
+                f"[Security] Startup rejected: Unrecognized ENVIRONMENT '{self.ENVIRONMENT}'. "
+                f"Expected one of: {', '.join(self.VALID_ENVIRONMENTS)}."
+            )
+        reason = self.admin_jwt_secret_validation_error
+        if reason:
+            raise ValueError(
+                f"[Security] Startup rejected: Missing or insecure ADMIN_JWT_SECRET ({reason}). "
+                f"Configure an explicit random secret (>= {self.ADMIN_JWT_MIN_LENGTH} characters)."
+            )
+        return self.ADMIN_JWT_SECRET.strip()
+
+    def get_effective_bootstrap_password(self) -> Optional[str]:
+        """
+        Returns the bootstrap SUPER_ADMIN password when seeding is permitted.
+        In production/staging, returns None if unset or placeholder (never seeds a hardcoded default).
+        In development/non-prod, returns ADMIN_BOOTSTRAP_PASSWORD (defaulting to 'CityLinc@Admin2026!').
+        """
+        val = (self.ADMIN_BOOTSTRAP_PASSWORD or "").strip()
+        if self.ENVIRONMENT in ("production", "staging"):
+            if not val or len(val) < 12 or val == "CityLinc@Admin2026!":
+                return None
+            lowered = val.lower()
+            placeholders = ("replace_in_vault", "change_me", "admin123", "password", "secret", "your_")
+            if any(p in lowered for p in placeholders):
+                return None
+            return val
+        return val or "CityLinc@Admin2026!"
     
     @property
     def has_sarvam_key(self) -> bool:
@@ -117,6 +266,77 @@ class Settings:
     def has_any_llm_key(self) -> bool:
         """Returns True if any LLM API key is configured."""
         return bool(self.has_sarvam_key or self.OPENAI_API_KEY or self.GROQ_API_KEY)
+
+def resolve_cors_settings(env: str, configured_origins: List[str]) -> Tuple[List[str], bool]:
+    """
+    Validates CORS origins and credentials policy per environment (M-03).
+    Fails closed in both production and staging if origins are empty or contain '*'.
+    Never enables allow_credentials=True alongside wildcard '*'.
+    """
+    env_norm = (env or "development").strip().lower()
+    origins = [o.strip() for o in configured_origins if o and o.strip()]
+
+    if env_norm in ("production", "staging"):
+        if not origins or "*" in origins:
+            raise ValueError(
+                f"[Security] {env_norm.title()} startup rejected: Wildcard ('*') or empty ALLOWED_ORIGINS "
+                f"is not permitted in {env_norm} environment. Configure explicit trusted domains in ALLOWED_ORIGINS."
+            )
+        return origins, True
+
+    if not origins:
+        return [], False
+    if "*" in origins:
+        return ["*"], False
+
+    if env_norm == "development":
+        for _dev_origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+            if _dev_origin not in origins:
+                origins.append(_dev_origin)
+    return origins, True
+
+
+def resolve_allowed_hosts(env: str, configured_hosts: List[str]) -> List[str]:
+    """
+    Validates HTTP Host allowlist per environment (M-03 TrustedHostMiddleware).
+    Fails closed in both production and staging if hosts are empty or contain '*'.
+    """
+    env_norm = (env or "development").strip().lower()
+    hosts = [h.strip() for h in configured_hosts if h and h.strip()]
+
+    if env_norm in ("production", "staging"):
+        if not hosts or "*" in hosts:
+            raise ValueError(
+                f"[Security] {env_norm.title()} startup rejected: Wildcard ('*') or empty ALLOWED_HOSTS "
+                f"is not permitted in {env_norm} environment. Configure explicit hostnames in ALLOWED_HOSTS."
+            )
+        return hosts
+
+    return hosts or ["localhost", "127.0.0.1", "testserver"]
+
+
+def ip_matches_allowlist(candidate_ip: str, entries: List[str]) -> bool:
+    """Returns True if candidate_ip matches any literal, IP address, or CIDR entry."""
+    host = (candidate_ip or "").strip()
+    if not host or not entries:
+        return False
+    if host in entries:
+        return True
+    try:
+        addr = ipaddress.ip_address(host.split("%")[0])
+    except ValueError:
+        return False
+    for entry in entries:
+        try:
+            if "/" in entry:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            elif addr == ipaddress.ip_address(entry):
+                return True
+        except ValueError:
+            continue
+    return False
+
 
 settings = Settings()
 

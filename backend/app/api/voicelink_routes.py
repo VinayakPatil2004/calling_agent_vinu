@@ -11,18 +11,39 @@ Implements the exact VoiceLink WebSocket Media Streams protocol:
 - Carrier-level call termination on 180s timeout
 """
 import io
+import os
+import re
 import time
 import base64
 import json
 import logging
 import asyncio
+import urllib.parse
 from typing import Optional, Dict, Any, List
-from fastapi import APIRouter, Request, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+    status as http_status,
+)
 
+from backend.app.core.admin_auth import (
+    mask_caller_identifier,
+    mask_pii_text,
+    record_admin_audit_log,
+    require_roles,
+)
 from backend.app.core.config import settings
 from backend.app.services.phone_normalizer import normalize_mobile_number, mask_phone_number, hash_phone_number
 from backend.app.services.timezone_utils import get_ist_business_date
 from backend.app.services.call_restriction_service import (
+    CallCheckResult,
     call_restriction_service,
     DAILY_LIMIT_EXCEEDED_MESSAGE_MR
 )
@@ -33,6 +54,7 @@ from backend.app.services.audio_codec import (
     resample_16k_to_8k,
     pcm_to_wav,
     wav_to_pcm,
+    decode_audio_to_pcm16,
     chunk_pcma,
     chunk_pcm16,
     calculate_pcm16_rms
@@ -42,9 +64,12 @@ from backend.app.integrations.sarvam.stt import stt_client
 from backend.app.integrations.sarvam.tts import tts_client
 from backend.app.services.conversation_context import context_engine
 from backend.app.services.number_formatter import format_text_for_speech
+from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
+from backend.app.services.acoustic_tuner import calculate_adaptive_silence_threshold
 from backend.app.orchestrator.conversation_manager import conversation_manager
 from backend.app.integrations.telephony.exotel_client import exotel_client
 from backend.app.database.call_storage import call_storage
+from backend.app.core.logging import set_correlation_id, clear_correlation_id
 
 logger = logging.getLogger("citylinc.voicelink")
 
@@ -56,9 +81,9 @@ def wav_to_telephony_chunks(
     encoding: str = "audio/x-raw",
     sample_rate: int = 8000
 ) -> List[bytes]:
-    """Converts WAV bytes to telephony chunks matching carrier format (Exotel audio/x-raw or A-law)."""
+    """Converts WAV or MP3 audio bytes to telephony chunks matching carrier format (Exotel audio/x-raw or A-law)."""
     try:
-        pcm, srate = wav_to_pcm(wav_bytes)
+        pcm, srate = decode_audio_to_pcm16(wav_bytes, target_rate=16000)
         if sample_rate == 8000 and srate == 16000:
             pcm_target = resample_16k_to_8k(pcm)
         elif sample_rate == 16000 and srate == 8000:
@@ -255,6 +280,7 @@ async def voicelink_incoming_call(
         request.query_params.get("CallSid") or
         f"vl_{int(time.time()*1000)}"
     )
+    set_correlation_id(provider_call_id)
 
     # Check caller against daily limit
     if raw_caller:
@@ -271,39 +297,110 @@ async def voicelink_incoming_call(
             message=None
         )
 
-    # Log incoming attempt
+    # Log incoming attempt or pre-check rejection so rejected calls never remain 'initiated'
     if check.normalized_phone:
-        call_restriction_service.storage.record_incoming_attempt(
+        if check.allowed:
+            call_restriction_service.storage.record_incoming_attempt(
+                provider_call_id=provider_call_id,
+                caller_hash=hash_phone_number(check.normalized_phone),
+                caller_masked=check.masked_phone or "",
+                ist_date=get_ist_business_date()
+            )
+        else:
+            rej_status = "rejected_limit" if check.status == "rejected_daily_limit" else "failed"
+            rej_reason = "daily_limit_exceeded" if check.status == "rejected_daily_limit" else check.status
+            call_restriction_service.storage.record_precheck_rejection(
+                provider_call_id=provider_call_id,
+                caller_hash=hash_phone_number(check.normalized_phone),
+                caller_masked=check.masked_phone or "",
+                ist_date=get_ist_business_date(),
+                termination_reason=rej_reason,
+                status=rej_status,
+            )
+    elif not check.allowed:
+        call_restriction_service.storage.record_precheck_rejection(
             provider_call_id=provider_call_id,
-            caller_hash=hash_phone_number(check.normalized_phone),
-            caller_masked=check.masked_phone or "",
-            ist_date=get_ist_business_date()
+            caller_hash=hash_phone_number(str(raw_caller or provider_call_id)),
+            caller_masked="invalid",
+            ist_date=get_ist_business_date(),
+            termination_reason=check.status or "invalid_caller",
+            status="failed",
         )
 
     accept_h = request.headers.get("accept", "").lower()
-    has_telephony_params = bool(
-        payload.get("CallSid") or payload.get("CallFrom") or 
-        payload.get("From") or payload.get("Caller") or payload.get("CallTo")
-    )
-    # Default to XML for Exotel/telephony callers unless explicitly purely json requested
-    is_pure_json_requested = "application/json" in accept_h and not ("xml" in accept_h or "text/xml" in accept_h or "*/*" in accept_h)
-    should_return_xml = (not is_pure_json_requested) or has_telephony_params
+    content_type_h = request.headers.get("content-type", "").lower()
+
+    # Determine response format via content negotiation:
+    # 1. Explicit XML in Accept header -> XML
+    # 2. Explicit JSON in Accept header or Content-Type: application/json -> JSON
+    # 3. Form-urlencoded webhook POST from carrier (Exotel/Twilio) without JSON request -> XML
+    is_explicit_xml = "application/xml" in accept_h or "text/xml" in accept_h
+    is_explicit_json = "application/json" in accept_h or "application/json" in content_type_h
+    is_form_post = "x-www-form-urlencoded" in content_type_h or "multipart/form-data" in content_type_h
+
+    if is_explicit_xml:
+        should_return_xml = True
+    elif is_explicit_json:
+        should_return_xml = False
+    elif is_form_post:
+        should_return_xml = True
+    else:
+        # Default fallback
+        should_return_xml = "xml" in accept_h
 
     host = request.headers.get("x-forwarded-host") or request.headers.get("host", "localhost:8000")
     full_wss_url = f"wss://{host}/api/telephony/exotel/stream"
+
+    # Phase H2: Propagate CallSid and caller identity on WebSocket stream URL
+    stream_params = {}
+    if provider_call_id:
+        stream_params["call_sid"] = provider_call_id
+    if check.normalized_phone:
+        stream_params["caller"] = check.normalized_phone
+    query_str = urllib.parse.urlencode(stream_params)
+    stream_url_with_params = f"{full_wss_url}?{query_str}" if query_str else full_wss_url
 
     if check.allowed:
         logger.info(
             f"[VoiceLink] Inbound call ALLOWED: call_id={provider_call_id} | "
             f"caller={check.masked_phone} | Remaining={check.remaining_calls}"
         )
+
+        # Phase H2: Pre-warm session context in Redis across cluster workers
+        try:
+            from backend.app.services.conversation_context import context_engine
+            from backend.app.orchestrator.conversation_manager import conversation_manager
+
+            # 1. Pre-warm UnifiedSession
+            prewarmed_session = conversation_manager.get_or_create_session(provider_call_id, language="mr-IN")
+            if check.normalized_phone:
+                prewarmed_session.metadata["caller_phone"] = check.normalized_phone
+            prewarmed_session.metadata["webhook_prewarmed_at"] = time.time()
+            prewarmed_session.metadata["provider_call_id"] = provider_call_id
+
+            # 2. Pre-warm SessionTransitContext
+            active_ctx = context_engine.get_or_create_context(provider_call_id, language="mr-IN")
+            if check.normalized_phone:
+                active_ctx.caller_phone = check.normalized_phone
+                returning_ctx = context_engine.attach_returning_context(check.normalized_phone, provider_call_id)
+                if returning_ctx:
+                    active_ctx.inherit_from(returning_ctx)
+                    logger.info(
+                        f"[VoiceLink] Pre-warmed returning caller memory for {check.masked_phone} "
+                        f"on session={provider_call_id} (journey: {returning_ctx.origin} -> {returning_ctx.destination})"
+                    )
+            context_engine.sessions[provider_call_id] = active_ctx
+            logger.info(f"[VoiceLink] Pre-warmed cluster session context for call_id={provider_call_id}")
+        except Exception as pw_err:
+            logger.warning(f"[VoiceLink] Non-blocking session pre-warming failed: {pw_err}")
+
         # 1. Exotel Voicebot / Stream Applet Dynamic URL Handshake:
         # Exotel sends a GET request to the applet URL and strictly requires JSON: {"url": "wss://..."}
         if request.url.path.endswith("/stream"):
-            logger.info(f"[VoiceLink] Exotel Voicebot dynamic handshake -> returning WebSocket URL: {full_wss_url}")
+            logger.info(f"[VoiceLink] Exotel Voicebot dynamic handshake -> returning WebSocket URL: {stream_url_with_params}")
             return {
-                "url": full_wss_url,
-                "websocket_url": full_wss_url,
+                "url": stream_url_with_params,
+                "websocket_url": stream_url_with_params,
                 "status": "allowed",
                 "call_id": provider_call_id
             }
@@ -314,7 +411,7 @@ async def voicelink_incoming_call(
                 f'<?xml version="1.0" encoding="UTF-8"?>\n'
                 f'<Response>\n'
                 f'    <Connect>\n'
-                f'        <Stream url="{full_wss_url}"/>\n'
+                f'        <Stream url="{stream_url_with_params}"/>\n'
                 f'    </Connect>\n'
                 f'</Response>'
             )
@@ -322,15 +419,15 @@ async def voicelink_incoming_call(
 
         return {
             "action": "connect",
-            "url": full_wss_url,
+            "url": stream_url_with_params,
             "status": "allowed",
             "call_id": provider_call_id,
             "caller": check.masked_phone,
             "connected_today": check.connected_count,
             "remaining_calls": check.remaining_calls,
             "stream_path": "/api/telephony/exotel/stream",
-            "stream_url": full_wss_url,
-            "websocket_url": full_wss_url
+            "stream_url": stream_url_with_params,
+            "websocket_url": stream_url_with_params
         }
     else:
         logger.warning(
@@ -383,6 +480,7 @@ async def voicelink_call_status(
     if not provider_call_id:
         return {"status": "ignored", "reason": "missing_provider_call_id"}
 
+    set_correlation_id(provider_call_id)
     logger.info(f"[VoiceLink] Status update: id={provider_call_id} | status='{call_status}'")
 
     if call_status in ("answered", "in-progress", "connected"):
@@ -477,29 +575,6 @@ async def get_call_detail(call_id: str):
     return {"status": "success", "call": detail}
 
 
-@router.get("/evaluations")
-async def get_recent_call_evaluations(limit: int = 50):
-    """Returns recent AI-evaluated call quality reports (Self-Learning Flywheel)."""
-    evals = call_storage.get_recent_evaluations(limit=limit)
-    return {"status": "success", "evaluations": evals}
-
-
-@router.get("/evaluations/{call_id}")
-async def get_single_call_evaluation(call_id: str):
-    """Returns detailed breakdown and score for a specific evaluated call."""
-    rep = call_storage.get_call_evaluation(call_id)
-    if not rep:
-        raise HTTPException(status_code=404, detail=f"No evaluation found for call '{call_id}'.")
-    return {"status": "success", "evaluation": rep}
-
-
-@router.get("/corrections")
-async def get_learned_corrections():
-    """Returns all dynamically learned semantic corrections currently active in memory."""
-    corrs = call_storage.get_all_corrections()
-    return {"status": "success", "count": len(corrs), "corrections": corrs}
-
-
 # ==============================================================================
 # 3. AUTHENTICATED USAGE ENDPOINT
 # ==============================================================================
@@ -554,6 +629,31 @@ async def voicelink_websocket_stream(websocket: WebSocket):
     caller_phone: Optional[str] = None
     call_registered = False
     call_start_time = time.time()
+    start_event_received = False
+    pre_start_pcm16k_buffer = bytearray()
+
+    # Phase H2: Inherit CallSid and caller identity from WebSocket query parameters if present
+    query_call_id = (
+        websocket.query_params.get("call_sid") or
+        websocket.query_params.get("CallSid") or
+        websocket.query_params.get("call_id") or
+        websocket.query_params.get("CallId") or
+        websocket.query_params.get("sid")
+    )
+    query_caller = (
+        websocket.query_params.get("caller") or
+        websocket.query_params.get("From") or
+        websocket.query_params.get("from") or
+        websocket.query_params.get("phone")
+    )
+    if query_call_id:
+        call_id = query_call_id
+        set_correlation_id(call_id)
+        logger.info(f"[VoiceLinkWS] Inherited CallSid from connection query params: {call_id}")
+    if query_caller:
+        from backend.app.services.phone_normalizer import normalize_mobile_number
+        is_val, norm_phone, _ = normalize_mobile_number(query_caller.replace(" ", "+"))
+        caller_phone = norm_phone if is_val and norm_phone else query_caller
 
     # Carrier audio format negotiation (defaults to Exotel native audio/x-raw @ 8000Hz)
     carrier_encoding = "audio/x-raw"
@@ -572,6 +672,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
     session_context_id: Optional[str] = None
     current_call_lang: str = "mr-IN"
     active_playback_task: Optional[asyncio.Task] = None
+    active_chime_task: Optional[asyncio.Task] = None
     turn_counter = 0
 
     async def _enforce_carrier_timeout(cid: str):
@@ -589,10 +690,11 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             logger.debug(f"[VoiceLinkWS] Error during timeout close for {cid}: {e}")
 
     async def _play_text_to_caller(text_to_speak: str, lang: str = "mr-IN"):
-        """Synthesizes text and streams chunks to caller in negotiated telephony format."""
+        """Synthesizes text and streams chunks to caller in negotiated telephony format with hardened fallback."""
         nonlocal playback_started_at, was_interrupted
         playback_started_at = time.time()
         was_interrupted = False
+        chunks: List[bytes] = []
         try:
             tts_res = await tts_client.synthesize(
                 text=text_to_speak,
@@ -600,23 +702,34 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 output_audio_codec="wav"
             )
             b64_a = tts_res.get("audio_base64", "")
-            if b64_a and stream_sid:
-                chunks = wav_to_telephony_chunks(
-                    base64.b64decode(b64_a),
-                    encoding=carrier_encoding,
-                    sample_rate=carrier_sample_rate
-                )
+            if b64_a:
+                try:
+                    wav_bytes = base64.b64decode(b64_a)
+                    chunks = wav_to_telephony_chunks(
+                        wav_bytes,
+                        encoding=carrier_encoding,
+                        sample_rate=carrier_sample_rate
+                    )
+                except Exception as dec_err:
+                    logger.warning(f"[VoiceLinkWS] Failed to decode/chunk synthesized WAV: {dec_err}")
+                    chunks = []
+
+            # Hardened TTS fallback: if synthesis produced empty or unchunkable audio, use pre-rendered audio cache
+            if not chunks and stream_sid:
+                from backend.app.services.audio_cache import audio_cache, SYSTEM_SERVICE_UNAVAILABLE_MR
+                matched_k = audio_cache.match_text_to_key(text_to_speak)
+                raw_wav, _ = audio_cache.get_wav_audio(matched_k or SYSTEM_SERVICE_UNAVAILABLE_MR)
+                if raw_wav:
+                    chunks = wav_to_telephony_chunks(
+                        raw_wav,
+                        encoding=carrier_encoding,
+                        sample_rate=carrier_sample_rate
+                    )
+
+            if chunks and stream_sid:
                 await stream_telephony_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
             elif stream_sid:
-                from backend.app.services.audio_cache import audio_cache
-                matched_k = audio_cache.match_text_to_key(text_to_speak)
-                raw_wav, _ = audio_cache.get_wav_audio(matched_k)
-                chunks = wav_to_telephony_chunks(
-                    raw_wav,
-                    encoding=carrier_encoding,
-                    sample_rate=carrier_sample_rate
-                )
-                await stream_telephony_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
+                logger.warning(f"[VoiceLinkWS] Could not produce telephony chunks for text: '{text_to_speak[:50]}...'")
         except asyncio.CancelledError:
             logger.debug("[VoiceLinkWS] Outbound playback cancelled due to barge-in.")
         except Exception as e:
@@ -639,22 +752,52 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                             "streamSid": stream_sid,
                             "media": {"payload": base64.b64encode(chunk).decode("ascii")}
                         })
+        except asyncio.CancelledError:
+            pass
         except Exception as e:
             logger.debug(f"[VoiceLinkWS] Instant thinking chime error: {e}")
 
     async def _handle_complete_utterance(audio_pcm: bytes, default_lang: str):
-        """Processes collected caller utterance through STT -> Context Engine -> TTS with dynamic multilingual detection."""
+        """Processes collected caller utterance through STT -> Context Engine -> TTS with dynamic multilingual detection and language locking."""
         nonlocal was_interrupted, current_call_lang, turn_counter
         try:
+            # 1. Enforce language locking on mr-IN for Marathi calls to eliminate Tamil hallucinations
+            active_ctx = context_engine.get_context(session_context_id or call_id)
+            is_locked = bool(active_ctx and getattr(active_ctx, "language_locked", False))
+            ctx_lang = (getattr(active_ctx, "language", None) or current_call_lang)
+
+            if is_locked and ctx_lang == "mr-IN":
+                stt_target_lang = "mr-IN"
+            elif is_locked and ctx_lang in ("hi-IN", "en-IN"):
+                stt_target_lang = ctx_lang
+            elif current_call_lang == "mr-IN":
+                # Operating in Marathi: constrain STT to mr-IN to eliminate Tamil acoustic hallucinations
+                stt_target_lang = "mr-IN"
+            else:
+                stt_target_lang = "unknown"
+
             wav_payload = pcm_to_wav(audio_pcm, sample_rate=16000)
-            # Use "unknown" so Sarvam Saaras v4 auto-detects language (Marathi, Hindi, or English)
             stt_res = await stt_client.transcribe(
                 audio_bytes=wav_payload,
-                language_code="unknown",
+                language_code=stt_target_lang,
                 mime_type="audio/wav"
             )
             raw_caller_text = stt_res.get("transcript", "").strip()
             sarvam_stt_lang = stt_res.get("language_code")
+
+            # 2. Defend against Tamil hallucinations:
+            # Detect Tamil script (\u0B80-\u0BFF) or Tamil language code ("ta-IN", "ta", "tamil")
+            is_tamil = (
+                sarvam_stt_lang in ("ta-IN", "ta", "tamil") or
+                bool(re.search(r'[\u0B80-\u0BFF]', raw_caller_text))
+            )
+            if is_tamil:
+                logger.warning(
+                    f"[VoiceLinkWS] Tamil hallucination suppressed (STT lang={sarvam_stt_lang}, "
+                    f"raw='{raw_caller_text}'). Clamping language to mr-IN."
+                )
+                sarvam_stt_lang = "mr-IN"
+                raw_caller_text = re.sub(r'[\u0B80-\u0BFF]+', '', raw_caller_text).strip()
 
             from backend.app.services.citylinc_knowledge import normalize_stt_phonetics
             caller_text = normalize_stt_phonetics(raw_caller_text).strip()
@@ -669,19 +812,22 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             from backend.app.services.language_detector import language_detector
 
             # If call language is locked, preserve locked language and NEVER flip mid-call!
-            active_ctx = context_engine.get_context(session_context_id or call_id)
             if active_ctx and active_ctx.language_locked:
                 detected_lang = active_ctx.language
                 current_call_lang = active_ctx.language
                 logger.info(f"[VoiceLinkWS] Caller said (language LOCKED to {detected_lang}): '{caller_text}'")
             else:
-                # Dynamically detect caller's language combining transcript text + STT acoustic language + session history
+                # Dynamically detect caller's language combining transcript text + safe STT acoustic language + session history
+                safe_stt_lang = sarvam_stt_lang if sarvam_stt_lang in ("mr-IN", "hi-IN", "en-IN") else current_call_lang
                 det_result = language_detector.detect(
                     text=caller_text,
-                    stt_language=sarvam_stt_lang,
+                    stt_language=safe_stt_lang,
                     context_language=current_call_lang
                 )
                 detected_lang = det_result.language
+                # Eliminate any non-supported language leaks
+                if detected_lang not in ("mr-IN", "hi-IN", "en-IN"):
+                    detected_lang = "mr-IN"
                 current_call_lang = detected_lang
                 logger.info(f"[VoiceLinkWS] Caller said ({detected_lang}, conf={det_result.confidence:.2f}): '{caller_text}'")
 
@@ -731,6 +877,19 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 reply = orch_res.text
                 speech_text = orch_res.speech_text
                 resp_source = orch_res.response_source
+
+            cmp_res = maybe_create_voice_complaint(
+                call_id=call_id,
+                intent=ctx_turn.get("intent"),
+                user_text=caller_text,
+                caller_phone=caller_phone,
+                language=detected_lang,
+                channel="telephony_exotel",
+                ctx_session=context_engine.get_context(session_context_id or call_id),
+            )
+            reply, speech_text = apply_voice_complaint_result(
+                reply, speech_text, cmp_res, detected_lang, format_text_for_speech
+            )
 
             await _play_text_to_caller(speech_text, lang=detected_lang)
 
@@ -794,10 +953,18 @@ async def voicelink_websocket_stream(websocket: WebSocket):
         except Exception as e:
             logger.error(f"[VoiceLinkWS] Error handling utterance: {e}", exc_info=True)
             if stream_sid:
-                from backend.app.services.audio_cache import audio_cache, SYSTEM_SERVICE_UNAVAILABLE_MR
-                raw_wav, _ = audio_cache.get_wav_audio(SYSTEM_SERVICE_UNAVAILABLE_MR)
-                chunks = wav_to_telephony_chunks(raw_wav, encoding=carrier_encoding, sample_rate=carrier_sample_rate)
-                await stream_telephony_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
+                try:
+                    from backend.app.services.response_orchestrator import DEGRADED_TECHNICAL_ERROR_PROMPTS
+                    recovery_prompt = DEGRADED_TECHNICAL_ERROR_PROMPTS.get(current_call_lang, DEGRADED_TECHNICAL_ERROR_PROMPTS["mr-IN"])
+                    await _play_text_to_caller(recovery_prompt, lang=current_call_lang)
+                except Exception as play_err:
+                    logger.warning(f"[VoiceLinkWS] Recovery prompt speech failed, falling back to static audio: {play_err}")
+                    from backend.app.services.audio_cache import audio_cache, SYSTEM_SERVICE_UNAVAILABLE_MR
+                    raw_wav, _ = audio_cache.get_wav_audio(SYSTEM_SERVICE_UNAVAILABLE_MR)
+                    if raw_wav:
+                        chunks = wav_to_telephony_chunks(raw_wav, encoding=carrier_encoding, sample_rate=carrier_sample_rate)
+                        if chunks:
+                            await stream_telephony_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
 
     try:
         while True:
@@ -820,16 +987,35 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             # EVENT: START (Call metadata & caller identification)
             # ------------------------------------------------------------------
             elif event_type == "start":
+                start_event_received = True
                 start_data = event.get("start", {})
-                stream_sid = event.get("stream_sid") or start_data.get("stream_sid") or f"stream_{int(time.time()*1000)}"
-                call_id = start_data.get("call_sid") or start_data.get("call_id") or stream_sid
-                caller_phone = start_data.get("from") or start_data.get("From") or start_data.get("caller")
+                stream_sid = (
+                    event.get("stream_sid") or
+                    event.get("streamSid") or
+                    start_data.get("stream_sid") or
+                    start_data.get("streamSid") or
+                    stream_sid or
+                    f"stream_{int(time.time()*1000)}"
+                )
+                call_id = (
+                    start_data.get("call_sid") or
+                    start_data.get("call_id") or
+                    call_id or
+                    stream_sid
+                )
+                caller_phone = (
+                    start_data.get("from") or
+                    start_data.get("From") or
+                    start_data.get("caller") or
+                    caller_phone
+                )
 
                 # Detect carrier audio format from start parameters
                 media_format = start_data.get("media_format") or {}
                 carrier_encoding = str(media_format.get("encoding") or "audio/x-raw").lower()
                 carrier_sample_rate = int(media_format.get("sample_rate") or 8000)
 
+                set_correlation_id(call_id or stream_sid)
                 logger.info(
                     f"[VoiceLinkWS] Stream START: call_id={call_id} | stream_sid={stream_sid} | "
                     f"caller={mask_phone_number(caller_phone)} | encoding={carrier_encoding} | rate={carrier_sample_rate}"
@@ -839,6 +1025,12 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 check = call_restriction_service.check_daily_call_limit(caller_phone)
                 if not check.allowed:
                     logger.warning(f"[VoiceLinkWS] Caller {mask_phone_number(caller_phone)} exceeded 3-call daily limit!")
+                    if call_id:
+                        rej_reason = "daily_limit_exceeded" if check.status == "rejected_daily_limit" else (check.status or "invalid_caller")
+                        call_restriction_service.storage.record_call_termination(
+                            provider_call_id=call_id,
+                            termination_reason=rej_reason,
+                        )
                     await _play_text_to_caller(DAILY_LIMIT_EXCEEDED_MESSAGE_MR, lang="mr-IN")
                     await websocket.send_json({"event": "stop", "stream_sid": stream_sid, "streamSid": stream_sid})
                     await websocket.close(code=4003, reason="Daily limit exceeded")
@@ -851,6 +1043,12 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     on_timeout_callback=_enforce_carrier_timeout
                 )
                 if not reg.allowed:
+                    if call_id:
+                        rej_reason = reg.status if reg.status in ("daily_limit_exceeded", "invalid_caller", "service_unavailable") else "daily_limit_exceeded"
+                        call_restriction_service.storage.record_call_termination(
+                            provider_call_id=call_id,
+                            termination_reason=rej_reason,
+                        )
                     await websocket.send_json({"event": "stop", "stream_sid": stream_sid, "streamSid": stream_sid})
                     await websocket.close(code=4003, reason="Daily limit exceeded")
                     return
@@ -868,18 +1066,35 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 if caller_phone:
                     active_ctx.caller_phone = caller_phone
 
+                # Phase H1/H2: Verify cluster replication health
+                is_replicated = context_engine.is_session_cluster_replicated(session_context_id)
+                if not is_replicated and getattr(context_engine, "is_redis_degraded", False):
+                    logger.warning(
+                        f"[VoiceLinkWS] Session {session_context_id} running in local degraded mode "
+                        f"(worker PID={os.getpid()}). Multi-worker context may not replicate."
+                    )
+                    active_ctx.metadata["storage_mode"] = "local_unreplicated"
+                    active_ctx.metadata["is_degraded"] = True
+                else:
+                    active_ctx.metadata["storage_mode"] = "cluster_replicated"
+                    active_ctx.metadata["is_degraded"] = False
+
                 if returning_ctx:
                     current_call_lang = returning_ctx.language or "mr-IN"
                     greeting_text = context_engine.generate_reconnection_greeting(returning_ctx, lang=current_call_lang)
                     greeting_intent = "reconnection_greeting"
                     logger.info(
-                        f"[VoiceLinkWS] Returning caller recognized ({caller_phone}): "
+                        f"[VoiceLinkWS] Returning caller recognized ({mask_phone_number(caller_phone)}): "
                         f"resuming journey context '{returning_ctx.origin}' -> '{returning_ctx.destination}'"
                     )
                 else:
                     current_call_lang = "mr-IN"
                     greeting_text = "नमस्कार! CityLinc नाशिक बस सेवेत आपले स्वागत आहे. तुम्हाला मराठी, इंग्रजी किंवा हिंदी, कोणत्या भाषेत बोलायचे आहे?"
                     greeting_intent = "language_selection_greeting"
+
+                # Drain pre-start buffer to avoid connection click false-triggers
+                pre_start_pcm16k_buffer.clear()
+                inbound_pcm16k_buffer.clear()
 
                 active_playback_task = asyncio.create_task(
                     _play_text_to_caller(greeting_text, lang=current_call_lang)
@@ -923,25 +1138,64 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 if not b64_payload:
                     continue
 
+                # Phase H2: Extract stream_sid or call_id if missing from media event
+                if not stream_sid:
+                    stream_sid = (
+                        event.get("stream_sid") or
+                        event.get("streamSid") or
+                        media_data.get("stream_sid") or
+                        media_data.get("streamSid")
+                    )
+                if not call_id:
+                    call_id = (
+                        event.get("call_sid") or
+                        event.get("call_id") or
+                        media_data.get("call_sid")
+                    )
+
+                # Hardened ingress: reject oversized payloads (>64KB base64 chunk)
+                if len(b64_payload) > 65536:
+                    logger.warning(f"[VoiceLinkWS] Oversized media payload ({len(b64_payload)} chars) rejected.")
+                    continue
+
                 try:
                     raw_bytes = base64.b64decode(b64_payload)
-                except Exception:
+                except Exception as b64_err:
+                    logger.warning(f"[VoiceLinkWS] Base64 decode failed for media chunk: {b64_err}")
+                    continue
+
+                if not raw_bytes:
                     continue
 
                 # Decode inbound carrier audio to 16kHz 16-bit linear PCM for Sarvam STT
-                if "alaw" in carrier_encoding:
-                    pcm8k = alaw_to_linear(raw_bytes)
-                    pcm16k = resample_8k_to_16k(pcm8k)
-                else:
-                    # Exotel audio/x-raw: raw_bytes is already 16-bit Linear PCM
-                    if carrier_sample_rate == 8000:
-                        pcm16k = resample_8k_to_16k(raw_bytes)
+                try:
+                    if "alaw" in carrier_encoding:
+                        pcm8k = alaw_to_linear(raw_bytes)
+                        pcm16k = resample_8k_to_16k(pcm8k)
                     else:
-                        pcm16k = raw_bytes
+                        # Exotel audio/x-raw: raw_bytes is already 16-bit Linear PCM
+                        if carrier_sample_rate == 8000:
+                            pcm16k = resample_8k_to_16k(raw_bytes)
+                        else:
+                            pcm16k = raw_bytes
+                except Exception as pcm_err:
+                    logger.warning(f"[VoiceLinkWS] Audio decode/resample error on ingress: {pcm_err}")
+                    continue
+
+                # Phase H2: Handle out-of-order media arriving before 'start' control event
+                if not start_event_received:
+                    if len(pre_start_pcm16k_buffer) < 32000:
+                        pre_start_pcm16k_buffer.extend(pcm16k)
+                    continue
+
+                # Hardened ingress: protect against memory exhaustion from buffer unbounded growth
+                if len(inbound_pcm16k_buffer) > 320000:
+                    logger.warning("[VoiceLinkWS] Inbound PCM buffer exceeded 320KB; trimming oldest frames.")
+                    inbound_pcm16k_buffer = inbound_pcm16k_buffer[-160000:]
 
                 # Telephony Energy VAD with Hysteresis & Adaptive Noise Floor
                 rms = calculate_pcm16_rms(pcm16k)
-                bot_is_speaking = active_playback_task is not None and not active_playback_task.done()
+                bot_is_speaking = (active_playback_task is not None and not active_playback_task.done()) or (active_chime_task is not None and not active_chime_task.done())
 
                 # Slowly adapt baseline ambient noise floor when neither party is speaking loudly
                 if not speech_active and not bot_is_speaking:
@@ -967,7 +1221,10 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                                     f"[VoiceLinkWS] Genuine human barge-in confirmed: "
                                     f"RMS={rms:.1f} > {barge_in_threshold:.1f} ({barge_in_consecutive_frames} frames)."
                                 )
-                                active_playback_task.cancel()
+                                if active_chime_task and not active_chime_task.done():
+                                    active_chime_task.cancel()
+                                if active_playback_task and not active_playback_task.done():
+                                    active_playback_task.cancel()
                                 was_interrupted = True
                                 barge_in_consecutive_frames = 0
                                 try:
@@ -1009,8 +1266,12 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                             time_speaking = time.time() - utterance_start_time
                             is_max_duration = time_speaking >= 8.0
 
-                            # End of utterance: 18 frames (~720ms) of silence OR 8s max duration
-                            if silence_frames >= 18 or is_max_duration:
+                            # Dynamic adaptive silence threshold (acoustic_tuner): fluent speech (>1.2s) uses ~600ms (15 frames)
+                            adaptive_silence_ms = calculate_adaptive_silence_threshold(time_speaking * 1000.0, base_threshold_ms=720.0, min_threshold_ms=600.0)
+                            required_silence_frames = max(15, int(adaptive_silence_ms / 40.0))
+
+                            # End of utterance: adaptive silence threshold OR 8s max duration
+                            if silence_frames >= required_silence_frames or is_max_duration:
                                 speech_active = False
                                 silence_frames = 0
                                 consecutive_voice_frames = 0
@@ -1021,7 +1282,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                                     utterance_pcm = bytes(inbound_pcm16k_buffer)
                                     inbound_pcm16k_buffer.clear()
                                     # Send instant acoustic thinking chime (<50ms) to kill dead silence anxiety
-                                    asyncio.create_task(_send_instant_thinking_chime())
+                                    active_chime_task = asyncio.create_task(_send_instant_thinking_chime())
                                     active_playback_task = asyncio.create_task(
                                         _handle_complete_utterance(utterance_pcm, current_call_lang)
                                     )
@@ -1033,6 +1294,8 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             # ------------------------------------------------------------------
             elif event_type == "clear":
                 logger.info(f"[VoiceLinkWS] Barge-in clear received for stream {stream_sid}")
+                if active_chime_task and not active_chime_task.done():
+                    active_chime_task.cancel()
                 if active_playback_task and not active_playback_task.done():
                     active_playback_task.cancel()
                 inbound_pcm16k_buffer.clear()
@@ -1044,6 +1307,8 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             # ------------------------------------------------------------------
             elif event_type == "stop":
                 logger.info(f"[VoiceLinkWS] Call STOP received from carrier: id={call_id}")
+                if active_chime_task and not active_chime_task.done():
+                    active_chime_task.cancel()
                 if active_playback_task and not active_playback_task.done():
                     active_playback_task.cancel()
                 break
@@ -1070,12 +1335,22 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 asyncio.create_task(call_evaluator.evaluate_call_async(call_id))
             except Exception as e:
                 logger.error(f"[VoiceLinkWS] Disconnect registration error: {e}")
+        elif call_id and not call_registered:
+            try:
+                call_restriction_service.register_call_disconnect(
+                    provider_call_id=call_id,
+                    termination_reason="pre_start_disconnect"
+                )
+            except Exception as e:
+                logger.debug(f"[VoiceLinkWS] Pre-start disconnect cleanup error: {e}")
 
-        if session_context_id:
-            conversation_manager.remove_session(session_context_id)
+        cleanup_sid = session_context_id or call_id
+        if cleanup_sid:
+            conversation_manager.remove_session(cleanup_sid)
             if caller_phone:
-                context_engine.save_caller_memory(caller_phone, session_context_id)
-            context_engine.clear_context(session_context_id)
+                context_engine.save_caller_memory(caller_phone, cleanup_sid)
+            context_engine.clear_context(cleanup_sid)
+        clear_correlation_id()
 
 
 # ==============================================================================
@@ -1104,111 +1379,218 @@ async def voicelink_monitor_websocket(websocket: WebSocket):
 
 
 # ==============================================================================
-# 6. SUPERVISOR CONTINUOUS LEARNING & HUMAN-IN-THE-LOOP (HITL) API
+# 6. SUPERVISOR CONTINUOUS LEARNING & HUMAN-IN-THE-LOOP (HITL) API (RBAC + AUDIT)
 # ==============================================================================
 
+_QI_READ_ROLES = ("SUPER_ADMIN", "OPERATIONS_MANAGER", "CALL_REVIEWER", "AUDITOR_READ_ONLY")
+_QI_WRITE_ROLES = ("SUPER_ADMIN", "OPERATIONS_MANAGER", "CALL_REVIEWER")
+
+
+def _sanitize_evaluation_record(item: Dict[str, Any]) -> Dict[str, Any]:
+    row = dict(item)
+    if row.get("caller_masked") is not None:
+        row["caller_masked"] = mask_caller_identifier(str(row["caller_masked"]))
+    if row.get("summary"):
+        row["summary"] = mask_pii_text(str(row["summary"]))
+    return row
+
+
+def _sanitize_correction_record(item: Dict[str, Any]) -> Dict[str, Any]:
+    row = dict(item)
+    if row.get("user_utterance"):
+        row["user_utterance"] = mask_pii_text(str(row["user_utterance"]))
+    return row
+
+
 @router.get("/evaluations")
-async def get_call_evaluations(limit: int = 50):
+async def get_call_evaluations(
+    limit: int = Query(default=50, ge=1, le=500),
+    current_user: Dict[str, Any] = Depends(require_roles(*_QI_READ_ROLES)),
+):
     """
     Supervisor Audit: Retrieves recent autonomous post-call evaluations.
+    Requires Admin JWT and `query_intelligence:read` permission.
     """
-    evals = call_storage.get_recent_evaluations(limit=limit)
+    evals = [_sanitize_evaluation_record(ev) for ev in call_storage.get_recent_evaluations(limit=limit)]
     return {
         "status": "success",
         "count": len(evals),
-        "evaluations": evals
+        "evaluations": evals,
     }
 
 
 @router.get("/evaluations/{call_id}")
-async def get_call_evaluation_detail(call_id: str):
+async def get_call_evaluation_detail(
+    call_id: str,
+    request: Request,
+    current_user: Dict[str, Any] = Depends(require_roles(*_QI_READ_ROLES)),
+):
     """
     Supervisor Audit: Retrieves detailed evaluation report and breakdowns for a specific call.
+    Requires Admin JWT and `query_intelligence:read` permission.
     """
     ev = call_storage.get_call_evaluation(call_id)
     if not ev:
         raise HTTPException(status_code=404, detail=f"No evaluation report found for call {call_id}")
+    sanitized_ev = _sanitize_evaluation_record(ev)
+    record_admin_audit_log(
+        action="CALL_EVALUATION_VIEWED",
+        resource_type="query_intelligence",
+        status_code=http_status.HTTP_200_OK,
+        request=request,
+        actor=current_user,
+        resource_id=call_id,
+        details={
+            "endpoint_surface": "legacy_voicelink",
+            "overall_rating": sanitized_ev.get("overall_rating"),
+        },
+    )
     return {
         "status": "success",
-        "evaluation": ev
+        "evaluation": sanitized_ev,
     }
 
 
 @router.get("/corrections")
-async def get_learned_corrections(status: Optional[str] = None):
+async def get_learned_corrections(
+    status: Optional[str] = None,
+    current_user: Dict[str, Any] = Depends(require_roles(*_QI_READ_ROLES)),
+):
     """
     Supervisor Audit: Returns learned semantic corrections, optionally filtered by status
     ('pending_approval', 'approved', 'rejected').
+    Requires Admin JWT and `query_intelligence:read` permission.
     """
-    corrections = call_storage.get_all_semantic_corrections(status=status)
+    corrections = [
+        _sanitize_correction_record(c)
+        for c in call_storage.get_all_semantic_corrections(status=status)
+    ]
     return {
         "status": "success",
         "filter_status": status or "all",
         "count": len(corrections),
-        "corrections": corrections
+        "corrections": corrections,
     }
 
 
 @router.get("/corrections/pending")
-async def get_pending_corrections():
+async def get_pending_corrections(
+    current_user: Dict[str, Any] = Depends(require_roles(*_QI_READ_ROLES)),
+):
     """
     Human-in-the-Loop Gate:
     Returns all candidate corrections mined by AI waiting for supervisor review and 1-click approval.
+    Requires Admin JWT and `query_intelligence:read` permission.
     """
-    pending = call_storage.get_all_semantic_corrections(status="pending_approval")
+    pending = [
+        _sanitize_correction_record(c)
+        for c in call_storage.get_all_semantic_corrections(status="pending_approval")
+    ]
     return {
         "status": "success",
         "pending_count": len(pending),
-        "pending_corrections": pending
+        "pending_corrections": pending,
     }
 
 
 @router.post("/corrections/{correction_id}/approve")
-async def approve_candidate_correction(correction_id: str):
+async def approve_candidate_correction(
+    correction_id: str,
+    request: Request,
+    current_user: Dict[str, Any] = Depends(require_roles(*_QI_WRITE_ROLES)),
+):
     """
     Human-in-the-Loop Gate:
     1-Click Supervisor Approval: Activates a candidate correction for live production use
     and immediately hot-reloads it into ContextEngine memory at 0ms latency.
+    Requires Admin JWT and `query_intelligence:write` permission.
     """
     ok = call_storage.approve_semantic_correction(correction_id)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Correction with id or utterance '{correction_id}' not found")
-    
+
     # Hot-reload into live in-memory cache
     loaded = context_engine.reload_semantic_corrections()
+    record_admin_audit_log(
+        action="QI_APPROVE",
+        resource_type="query_intelligence",
+        status_code=http_status.HTTP_200_OK,
+        request=request,
+        actor=current_user,
+        resource_id=correction_id,
+        details={
+            "action": "APPROVE",
+            "status": "approved",
+            "active_approved_count": loaded,
+            "endpoint_surface": "legacy_voicelink",
+        },
+    )
     return {
         "status": "success",
         "message": f"Correction '{correction_id}' approved and hot-reloaded into live production memory.",
-        "active_approved_count": loaded
+        "active_approved_count": loaded,
     }
 
 
 @router.post("/corrections/{correction_id}/reject")
-async def reject_candidate_correction(correction_id: str):
+async def reject_candidate_correction(
+    correction_id: str,
+    request: Request,
+    current_user: Dict[str, Any] = Depends(require_roles(*_QI_WRITE_ROLES)),
+):
     """
     Human-in-the-Loop Gate:
     1-Click Supervisor Rejection: Discards an invalid/inappropriate AI-suggested correction.
+    Requires Admin JWT and `query_intelligence:write` permission.
     """
     ok = call_storage.reject_semantic_correction(correction_id)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Correction with id or utterance '{correction_id}' not found")
-    
+
+    record_admin_audit_log(
+        action="QI_REJECT",
+        resource_type="query_intelligence",
+        status_code=http_status.HTTP_200_OK,
+        request=request,
+        actor=current_user,
+        resource_id=correction_id,
+        details={
+            "action": "REJECT",
+            "status": "rejected",
+            "endpoint_surface": "legacy_voicelink",
+        },
+    )
     return {
         "status": "success",
-        "message": f"Candidate correction '{correction_id}' successfully rejected and discarded."
+        "message": f"Candidate correction '{correction_id}' successfully rejected and discarded.",
     }
 
 
 @router.post("/corrections/reload")
-async def reload_learned_corrections():
+async def reload_learned_corrections(
+    request: Request,
+    current_user: Dict[str, Any] = Depends(require_roles(*_QI_WRITE_ROLES)),
+):
     """
     Forces ContextEngine to reload all supervisor-approved semantic corrections into memory.
+    Requires Admin JWT and `query_intelligence:write` permission.
     """
     count = context_engine.reload_semantic_corrections()
+    record_admin_audit_log(
+        action="QI_CACHE_RELOADED",
+        resource_type="query_intelligence",
+        status_code=http_status.HTTP_200_OK,
+        request=request,
+        actor=current_user,
+        details={
+            "reloaded_corrections_count": count,
+            "endpoint_surface": "legacy_voicelink",
+        },
+    )
     return {
         "status": "success",
         "message": f"Reloaded {count} approved corrections into memory",
-        "loaded_count": count
+        "loaded_count": count,
     }
 
 

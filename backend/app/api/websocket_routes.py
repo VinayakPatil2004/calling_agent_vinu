@@ -17,6 +17,7 @@ from backend.app.orchestrator.conversation_manager import conversation_manager
 from backend.app.services.language_detector import language_detector
 from backend.app.services.conversation_context import context_engine
 from backend.app.services.number_formatter import format_text_for_speech
+from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 
 logger = logging.getLogger("citylinc.ws")
 
@@ -438,6 +439,18 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                             reply = err_msgs.get(detected_lang, err_msgs["mr-IN"])
                             speech_text = format_text_for_speech(reply, lang=detected_lang)
 
+                    cmp_res = maybe_create_voice_complaint(
+                        call_id=session.session_id,
+                        intent=ctx_turn.get("intent"),
+                        user_text=transcript,
+                        language=detected_lang,
+                        channel="web_voice",
+                        ctx_session=context_engine.get_context(session.session_id),
+                    )
+                    reply, speech_text = apply_voice_complaint_result(
+                        reply, speech_text, cmp_res, detected_lang, format_text_for_speech
+                    )
+
                 # Check interruption after LLM
                 if session.is_interrupted or current_turn != session.current_turn_id:
                     logger.info(f"Turn {current_turn} interrupted after LLM.")
@@ -548,6 +561,18 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     reply = await llm_client.generate_response(session.history, language_code=detected_lang)
                     speech_text = format_text_for_speech(reply, lang=detected_lang)
 
+                cmp_res = maybe_create_voice_complaint(
+                    call_id=session.session_id,
+                    intent=ctx_turn.get("intent"),
+                    user_text=text_input,
+                    language=detected_lang,
+                    channel="web_chat",
+                    ctx_session=context_engine.get_context(session.session_id),
+                )
+                reply, speech_text = apply_voice_complaint_result(
+                    reply, speech_text, cmp_res, detected_lang, format_text_for_speech
+                )
+
                 if session.is_interrupted or current_turn != session.current_turn_id:
                     continue
 
@@ -601,7 +626,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
     except Exception as e:
         logger.error(f"WebSocket exception: {e}", exc_info=True)
     finally:
-        if caller_phone and call_registered:
+        if call_registered:
             try:
                 from backend.app.services.call_restriction_service import call_restriction_service
                 call_restriction_service.register_call_disconnect(

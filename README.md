@@ -157,3 +157,11 @@ node tests/test_app_capture_lifecycle.js
 - **[Phase 6: Hybrid AI & Tool Calling](file:///d:/calling%20agent%20%20vinu/calling_agent_vinu/docs/phase6.md)**
 - **[Phase 7: Full Stress Audit & Production Certification](file:///d:/calling%20agent%20%20vinu/calling_agent_vinu/docs/phase7.md)**
 - **[Phase 8: WebRTC Real-Time Media Architecture](file:///d:/calling%20agent%20%20vinu/calling_agent_vinu/docs/webrtc_architecture_plan.md)**
+
+
+
+
+
+
+Username: admin
+Password: CityLinc@Admin2026!

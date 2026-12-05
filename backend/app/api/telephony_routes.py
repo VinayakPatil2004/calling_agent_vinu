@@ -92,15 +92,38 @@ async def inbound_call_webhook(
     # Pre-connection check against daily limit of 3 calls
     check_result = call_restriction_service.check_daily_call_limit(raw_caller)
 
-    # Log incoming attempt in audit history without incrementing count
+    # Log incoming attempt or pre-check rejection without incrementing connected counter
     if check_result.normalized_phone:
         from backend.app.services.phone_normalizer import hash_phone_number
         from backend.app.services.timezone_utils import get_ist_business_date
-        call_restriction_service.storage.record_incoming_attempt(
+        if check_result.allowed:
+            call_restriction_service.storage.record_incoming_attempt(
+                provider_call_id=provider_call_id,
+                caller_hash=hash_phone_number(check_result.normalized_phone),
+                caller_masked=check_result.masked_phone or "",
+                ist_date=get_ist_business_date()
+            )
+        else:
+            rej_status = "rejected_limit" if check_result.status == "rejected_daily_limit" else "failed"
+            rej_reason = "daily_limit_exceeded" if check_result.status == "rejected_daily_limit" else check_result.status
+            call_restriction_service.storage.record_precheck_rejection(
+                provider_call_id=provider_call_id,
+                caller_hash=hash_phone_number(check_result.normalized_phone),
+                caller_masked=check_result.masked_phone or "",
+                ist_date=get_ist_business_date(),
+                termination_reason=rej_reason,
+                status=rej_status,
+            )
+    elif not check_result.allowed:
+        from backend.app.services.phone_normalizer import hash_phone_number
+        from backend.app.services.timezone_utils import get_ist_business_date
+        call_restriction_service.storage.record_precheck_rejection(
             provider_call_id=provider_call_id,
-            caller_hash=hash_phone_number(check_result.normalized_phone),
-            caller_masked=check_result.masked_phone or "",
-            ist_date=get_ist_business_date()
+            caller_hash=hash_phone_number(str(raw_caller or provider_call_id)),
+            caller_masked="invalid",
+            ist_date=get_ist_business_date(),
+            termination_reason=check_result.status or "invalid_caller",
+            status="failed",
         )
 
     if check_result.allowed:

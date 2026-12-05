@@ -4,3 +4,4 @@
 -r requirements-base.txt
 -r requirements-webrtc.txt
 -r requirements-redis.txt
+-r requirements-audio-fallbacks.txt

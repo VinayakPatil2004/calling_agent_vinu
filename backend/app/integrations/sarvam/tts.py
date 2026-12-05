@@ -66,8 +66,11 @@ class SarvamTTSClient:
         """Attempts synthesis via free Microsoft Edge-TTS before static chime fallback."""
         try:
             from backend.app.services.edge_tts_service import edge_tts_service
+            from backend.app.services.audio_codec import audio_bytes_to_wav
             audio_bytes = await edge_tts_service.synthesize(text=text, language_code=language_code)
             if audio_bytes and len(audio_bytes) > 200:
+                if (codec or "").lower() == "wav":
+                    audio_bytes = audio_bytes_to_wav(audio_bytes, target_rate=16000)
                 b64_audio = base64.b64encode(audio_bytes).decode("ascii")
                 # Persist to dynamic cache so future identical queries are 0ms
                 dynamic_tts_cache.put(

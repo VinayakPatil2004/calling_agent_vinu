@@ -938,3 +938,813 @@ def test_auto_learned_eval_call_667c8400_pass_inquiry_17959307():
     res = context_engine.process_turn("test_auto_eval_call_667c8400_pass_inquiry_17959307", "अनोखा पास प्रकार 3222", language="mr-IN")
     expected = "pass_inquiry"
     assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_78c37980_pass_inquiry_17959414():
+    """Auto-generated regression test harvested from call eval_call_78c37980."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 712c",
+        normalized_utterance="अनोखा पास प्रकार 712c",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_78c37980",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_78c37980_pass_inquiry_17959414", "अनोखा पास प्रकार 712c", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_8bd030a0_pass_inquiry_17959436():
+    """Auto-generated regression test harvested from call eval_call_8bd030a0."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 927f",
+        normalized_utterance="अनोखा पास प्रकार 927f",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_8bd030a0",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_8bd030a0_pass_inquiry_17959436", "अनोखा पास प्रकार 927f", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_dc486ac6_pass_inquiry_17959443():
+    """Auto-generated regression test harvested from call eval_call_dc486ac6."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार fbbf",
+        normalized_utterance="अनोखा पास प्रकार fbbf",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_dc486ac6",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_dc486ac6_pass_inquiry_17959443", "अनोखा पास प्रकार fbbf", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_8fb06804_pass_inquiry_17959450():
+    """Auto-generated regression test harvested from call eval_call_8fb06804."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार e81f",
+        normalized_utterance="अनोखा पास प्रकार e81f",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_8fb06804",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_8fb06804_pass_inquiry_17959450", "अनोखा पास प्रकार e81f", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_25740a6d_pass_inquiry_17959451():
+    """Auto-generated regression test harvested from call eval_call_25740a6d."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 6783",
+        normalized_utterance="अनोखा पास प्रकार 6783",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_25740a6d",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_25740a6d_pass_inquiry_17959451", "अनोखा पास प्रकार 6783", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_b7ecbeb2_pass_inquiry_17959500():
+    """Auto-generated regression test harvested from call eval_call_b7ecbeb2."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार b372",
+        normalized_utterance="अनोखा पास प्रकार b372",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_b7ecbeb2",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_b7ecbeb2_pass_inquiry_17959500", "अनोखा पास प्रकार b372", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_57410f59_pass_inquiry_17959502():
+    """Auto-generated regression test harvested from call eval_call_57410f59."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार b58e",
+        normalized_utterance="अनोखा पास प्रकार b58e",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_57410f59",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_57410f59_pass_inquiry_17959502", "अनोखा पास प्रकार b58e", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_86b79c75_pass_inquiry_17959506():
+    """Auto-generated regression test harvested from call eval_call_86b79c75."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार ad90",
+        normalized_utterance="अनोखा पास प्रकार ad90",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_86b79c75",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_86b79c75_pass_inquiry_17959506", "अनोखा पास प्रकार ad90", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_8629115a_pass_inquiry_17959527():
+    """Auto-generated regression test harvested from call eval_call_8629115a."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार e8b2",
+        normalized_utterance="अनोखा पास प्रकार e8b2",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_8629115a",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_8629115a_pass_inquiry_17959527", "अनोखा पास प्रकार e8b2", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_d51e8a9e_pass_inquiry_17959534():
+    """Auto-generated regression test harvested from call eval_call_d51e8a9e."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार a997",
+        normalized_utterance="अनोखा पास प्रकार a997",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_d51e8a9e",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_d51e8a9e_pass_inquiry_17959534", "अनोखा पास प्रकार a997", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_b03f8660_pass_inquiry_17959588():
+    """Auto-generated regression test harvested from call eval_call_b03f8660."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार d994",
+        normalized_utterance="अनोखा पास प्रकार d994",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_b03f8660",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_b03f8660_pass_inquiry_17959588", "अनोखा पास प्रकार d994", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_4b296d5d_pass_inquiry_17959601():
+    """Auto-generated regression test harvested from call eval_call_4b296d5d."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार b5f3",
+        normalized_utterance="अनोखा पास प्रकार b5f3",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_4b296d5d",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_4b296d5d_pass_inquiry_17959601", "अनोखा पास प्रकार b5f3", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_010f6bbd_pass_inquiry_17959652():
+    """Auto-generated regression test harvested from call eval_call_010f6bbd."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार edb4",
+        normalized_utterance="अनोखा पास प्रकार edb4",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_010f6bbd",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_010f6bbd_pass_inquiry_17959652", "अनोखा पास प्रकार edb4", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_0beac234_pass_inquiry_17959660():
+    """Auto-generated regression test harvested from call eval_call_0beac234."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार f53c",
+        normalized_utterance="अनोखा पास प्रकार f53c",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_0beac234",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_0beac234_pass_inquiry_17959660", "अनोखा पास प्रकार f53c", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_e5d544fc_pass_inquiry_17959663():
+    """Auto-generated regression test harvested from call eval_call_e5d544fc."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 737e",
+        normalized_utterance="अनोखा पास प्रकार 737e",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_e5d544fc",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_e5d544fc_pass_inquiry_17959663", "अनोखा पास प्रकार 737e", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_1b3e0908_pass_inquiry_17959663():
+    """Auto-generated regression test harvested from call eval_call_1b3e0908."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार aec8",
+        normalized_utterance="अनोखा पास प्रकार aec8",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_1b3e0908",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_1b3e0908_pass_inquiry_17959663", "अनोखा पास प्रकार aec8", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_29e006e1_pass_inquiry_17959710():
+    """Auto-generated regression test harvested from call eval_call_29e006e1."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 5034",
+        normalized_utterance="अनोखा पास प्रकार 5034",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_29e006e1",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_29e006e1_pass_inquiry_17959710", "अनोखा पास प्रकार 5034", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_2395f9fd_pass_inquiry_17961159():
+    """Auto-generated regression test harvested from call eval_call_2395f9fd."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 8fd5",
+        normalized_utterance="अनोखा पास प्रकार 8fd5",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_2395f9fd",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_2395f9fd_pass_inquiry_17961159", "अनोखा पास प्रकार 8fd5", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_340e2756_pass_inquiry_17961224():
+    """Auto-generated regression test harvested from call eval_call_340e2756."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार acd9",
+        normalized_utterance="अनोखा पास प्रकार acd9",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_340e2756",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_340e2756_pass_inquiry_17961224", "अनोखा पास प्रकार acd9", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_5c6f66b9_pass_inquiry_17963643():
+    """Auto-generated regression test harvested from call eval_call_5c6f66b9."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार cd7b",
+        normalized_utterance="अनोखा पास प्रकार cd7b",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_5c6f66b9",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_5c6f66b9_pass_inquiry_17963643", "अनोखा पास प्रकार cd7b", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_6396bfa6_pass_inquiry_17963644():
+    """Auto-generated regression test harvested from call eval_call_6396bfa6."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 5b91",
+        normalized_utterance="अनोखा पास प्रकार 5b91",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_6396bfa6",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_6396bfa6_pass_inquiry_17963644", "अनोखा पास प्रकार 5b91", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_c655af6e_pass_inquiry_17963646():
+    """Auto-generated regression test harvested from call eval_call_c655af6e."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 71c4",
+        normalized_utterance="अनोखा पास प्रकार 71c4",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_c655af6e",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_c655af6e_pass_inquiry_17963646", "अनोखा पास प्रकार 71c4", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_b4ace5a0_pass_inquiry_17963646():
+    """Auto-generated regression test harvested from call eval_call_b4ace5a0."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 6fd0",
+        normalized_utterance="अनोखा पास प्रकार 6fd0",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_b4ace5a0",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_b4ace5a0_pass_inquiry_17963646", "अनोखा पास प्रकार 6fd0", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_eval_call_c5e8815b_pass_inquiry_17963671():
+    """Auto-generated regression test harvested from call eval_call_c5e8815b."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="अनोखा पास प्रकार 9fcf",
+        normalized_utterance="अनोखा पास प्रकार 9fcf",
+        detected_intent="unknown",
+        corrected_intent="pass_inquiry",
+        source_call_id="eval_call_c5e8815b",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_eval_call_c5e8815b_pass_inquiry_17963671", "अनोखा पास प्रकार 9fcf", language="mr-IN")
+    expected = "pass_inquiry"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_27c4374faedcea39c15c4b39bb851ac4_lost_an():
+    """Auto-generated regression test harvested from call 27c4374faedcea39c15c4b39bb851ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="माझा मोबाईल हरवला",
+        normalized_utterance="माझा मोबाईल हरवला",
+        detected_intent="unknown",
+        corrected_intent="lost_and_found",
+        source_call_id="27c4374faedcea39c15c4b39bb851ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_27c4374faedcea39c15c4b39bb851ac4_lost_an", "माझा मोबाईल हरवला", language="mr-IN")
+    expected = "lost_and_found"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_96a7a534feb37a6d9adb3a59e1f11ac4_interci():
+    """Auto-generated regression test harvested from call 96a7a534feb37a6d9adb3a59e1f11ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="1000 लिटरवर लिमिट.",
+        normalized_utterance="1000 लिटरवर लिमिट",
+        detected_intent="unknown",
+        corrected_intent="intercity_out_of_domain",
+        source_call_id="96a7a534feb37a6d9adb3a59e1f11ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_96a7a534feb37a6d9adb3a59e1f11ac4_interci", "1000 लिटरवर लिमिट.", language="mr-IN")
+    expected = "intercity_out_of_domain"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_363ba60bc2a06f100e810921e6551ac4_fare_17():
+    """Auto-generated regression test harvested from call 363ba60bc2a06f100e810921e6551ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="मला का बरं नाही झाला?",
+        normalized_utterance="मला का बरं नाही झाला",
+        detected_intent="unknown",
+        corrected_intent="fare",
+        source_call_id="363ba60bc2a06f100e810921e6551ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_363ba60bc2a06f100e810921e6551ac4_fare_17", "मला का बरं नाही झाला?", language="mr-IN")
+    expected = "fare"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_d5ae997a502a3000afc60b6d01e61ac4_timetab():
+    """Auto-generated regression test harvested from call d5ae997a502a3000afc60b6d01e61ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="30.",
+        normalized_utterance="30",
+        detected_intent="unknown",
+        corrected_intent="timetable",
+        source_call_id="d5ae997a502a3000afc60b6d01e61ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_d5ae997a502a3000afc60b6d01e61ac4_timetab", "30.", language="mr-IN")
+    expected = "timetable"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_36170a0c739840fc3ac606992f911ac4_locatio():
+    """Auto-generated regression test harvested from call 36170a0c739840fc3ac606992f911ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="कुठे आहे?",
+        normalized_utterance="कुठे आहे",
+        detected_intent="unknown",
+        corrected_intent="location_declaration",
+        source_call_id="36170a0c739840fc3ac606992f911ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_36170a0c739840fc3ac606992f911ac4_locatio", "कुठे आहे?", language="mr-IN")
+    expected = "location_declaration"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_1d8df50cbd31efa7e9e41f60968f1ac4_general():
+    """Auto-generated regression test harvested from call 1d8df50cbd31efa7e9e41f60968f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="203 नंबरची बस आहे.",
+        normalized_utterance="203 नंबरची बस आहे",
+        detected_intent="unknown",
+        corrected_intent="general",
+        source_call_id="1d8df50cbd31efa7e9e41f60968f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_1d8df50cbd31efa7e9e41f60968f1ac4_general", "203 नंबरची बस आहे.", language="mr-IN")
+    expected = "general"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_1d8df50cbd31efa7e9e41f60968f1ac4_acknowl():
+    """Auto-generated regression test harvested from call 1d8df50cbd31efa7e9e41f60968f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="ही गाडी आहे.",
+        normalized_utterance="ही गाडी आहे",
+        detected_intent="unknown",
+        corrected_intent="acknowledgment",
+        source_call_id="1d8df50cbd31efa7e9e41f60968f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_1d8df50cbd31efa7e9e41f60968f1ac4_acknowl", "ही गाडी आहे.", language="mr-IN")
+    expected = "acknowledgment"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_1d8df50cbd31efa7e9e41f60968f1ac4_acknowl():
+    """Auto-generated regression test harvested from call 1d8df50cbd31efa7e9e41f60968f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="माझा 203 नंबरचा.",
+        normalized_utterance="माझा 203 नंबरचा",
+        detected_intent="unknown",
+        corrected_intent="acknowledgment",
+        source_call_id="1d8df50cbd31efa7e9e41f60968f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_1d8df50cbd31efa7e9e41f60968f1ac4_acknowl", "माझा 203 नंबरचा.", language="mr-IN")
+    expected = "acknowledgment"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_80a923c2b074d09e92005501700f1ac4_fare_17():
+    """Auto-generated regression test harvested from call 80a923c2b074d09e92005501700f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="माझा मोबाईल नंबर हरवला आहे, त्याबद्दल कंप्लेंट रजिस्टर करायची आहे.",
+        normalized_utterance="माझा मोबाईल नंबर हरवला आहे त्याबद्दल कंप्लेंट रजिस्टर करायची आहे",
+        detected_intent="unknown",
+        corrected_intent="fare",
+        source_call_id="80a923c2b074d09e92005501700f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_80a923c2b074d09e92005501700f1ac4_fare_17", "माझा मोबाईल नंबर हरवला आहे, त्याबद्दल कंप्लेंट रजिस्टर करायची आहे.", language="mr-IN")
+    expected = "fare"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_80a923c2b074d09e92005501700f1ac4_fare_17():
+    """Auto-generated regression test harvested from call 80a923c2b074d09e92005501700f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="आपण हरवला आहे.",
+        normalized_utterance="आपण हरवला आहे",
+        detected_intent="unknown",
+        corrected_intent="fare",
+        source_call_id="80a923c2b074d09e92005501700f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_80a923c2b074d09e92005501700f1ac4_fare_17", "आपण हरवला आहे.", language="mr-IN")
+    expected = "fare"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_80a923c2b074d09e92005501700f1ac4_fare_17():
+    """Auto-generated regression test harvested from call 80a923c2b074d09e92005501700f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="मोबाईल हरवलाय म्हणून.",
+        normalized_utterance="मोबाईल हरवलाय म्हणून",
+        detected_intent="unknown",
+        corrected_intent="fare",
+        source_call_id="80a923c2b074d09e92005501700f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_80a923c2b074d09e92005501700f1ac4_fare_17", "मोबाईल हरवलाय म्हणून.", language="mr-IN")
+    expected = "fare"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_80a923c2b074d09e92005501700f1ac4_fare_17():
+    """Auto-generated regression test harvested from call 80a923c2b074d09e92005501700f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="मला माझी तक्रार वाचून दाखवा.",
+        normalized_utterance="मला माझी तक्रार वाचून दाखवा",
+        detected_intent="unknown",
+        corrected_intent="fare",
+        source_call_id="80a923c2b074d09e92005501700f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_80a923c2b074d09e92005501700f1ac4_fare_17", "मला माझी तक्रार वाचून दाखवा.", language="mr-IN")
+    expected = "fare"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_80a923c2b074d09e92005501700f1ac4_fare_17():
+    """Auto-generated regression test harvested from call 80a923c2b074d09e92005501700f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="माझी तक्रार काय नोंदवली आहे त्याबद्दल माहिती दे.",
+        normalized_utterance="माझी तक्रार काय नोंदवली आहे त्याबद्दल माहिती दे",
+        detected_intent="unknown",
+        corrected_intent="fare",
+        source_call_id="80a923c2b074d09e92005501700f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_80a923c2b074d09e92005501700f1ac4_fare_17", "माझी तक्रार काय नोंदवली आहे त्याबद्दल माहिती दे.", language="mr-IN")
+    expected = "fare"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_80a923c2b074d09e92005501700f1ac4_thanks_():
+    """Auto-generated regression test harvested from call 80a923c2b074d09e92005501700f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="हो.",
+        normalized_utterance="हो",
+        detected_intent="unknown",
+        corrected_intent="thanks",
+        source_call_id="80a923c2b074d09e92005501700f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_80a923c2b074d09e92005501700f1ac4_thanks_", "हो.", language="mr-IN")
+    expected = "thanks"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_80a923c2b074d09e92005501700f1ac4_fare_17():
+    """Auto-generated regression test harvested from call 80a923c2b074d09e92005501700f1ac4."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="बद्दल माहिती दे.",
+        normalized_utterance="बद्दल माहिती दे",
+        detected_intent="unknown",
+        corrected_intent="fare",
+        source_call_id="80a923c2b074d09e92005501700f1ac4",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_80a923c2b074d09e92005501700f1ac4_fare_17", "बद्दल माहिती दे.", language="mr-IN")
+    expected = "fare"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_6b7427ee9ec0ae495d00e67dbdb71ac5_helplin():
+    """Auto-generated regression test harvested from call 6b7427ee9ec0ae495d00e67dbdb71ac5."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="151.",
+        normalized_utterance="151",
+        detected_intent="unknown",
+        corrected_intent="helpline_complaint",
+        source_call_id="6b7427ee9ec0ae495d00e67dbdb71ac5",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_6b7427ee9ec0ae495d00e67dbdb71ac5_helplin", "151.", language="mr-IN")
+    expected = "helpline_complaint"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_6b7427ee9ec0ae495d00e67dbdb71ac5_helplin():
+    """Auto-generated regression test harvested from call 6b7427ee9ec0ae495d00e67dbdb71ac5."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="बस क्रमांक 201.",
+        normalized_utterance="बस क्रमांक 201",
+        detected_intent="unknown",
+        corrected_intent="helpline_complaint",
+        source_call_id="6b7427ee9ec0ae495d00e67dbdb71ac5",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_6b7427ee9ec0ae495d00e67dbdb71ac5_helplin", "बस क्रमांक 201.", language="mr-IN")
+    expected = "helpline_complaint"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_6b7427ee9ec0ae495d00e67dbdb71ac5_termina():
+    """Auto-generated regression test harvested from call 6b7427ee9ec0ae495d00e67dbdb71ac5."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="बस.",
+        normalized_utterance="बस",
+        detected_intent="unknown",
+        corrected_intent="termination",
+        source_call_id="6b7427ee9ec0ae495d00e67dbdb71ac5",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_6b7427ee9ec0ae495d00e67dbdb71ac5_termina", "बस.", language="mr-IN")
+    expected = "termination"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_c1f6e3223ac57936b2965115f2c91ac5_helplin():
+    """Auto-generated regression test harvested from call c1f6e3223ac57936b2965115f2c91ac5."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="201.",
+        normalized_utterance="201",
+        detected_intent="unknown",
+        corrected_intent="helpline_complaint",
+        source_call_id="c1f6e3223ac57936b2965115f2c91ac5",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_c1f6e3223ac57936b2965115f2c91ac5_helplin", "201.", language="mr-IN")
+    expected = "helpline_complaint"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_c1f6e3223ac57936b2965115f2c91ac5_route_s():
+    """Auto-generated regression test harvested from call c1f6e3223ac57936b2965115f2c91ac5."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="मला बस पकडायचा आहे.",
+        normalized_utterance="मला बस पकडायचा आहे",
+        detected_intent="unknown",
+        corrected_intent="route_search",
+        source_call_id="c1f6e3223ac57936b2965115f2c91ac5",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_c1f6e3223ac57936b2965115f2c91ac5_route_s", "मला बस पकडायचा आहे.", language="mr-IN")
+    expected = "route_search"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"
+
+
+def test_auto_learned_12f2e5cf77111bb9fcdea0c4b56c1ac5_thanks_():
+    """Auto-generated regression test harvested from call 12f2e5cf77111bb9fcdea0c4b56c1ac5."""
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.conversation_context import context_engine
+    call_storage.save_correction(
+        user_utterance="हॅलो",
+        normalized_utterance="हॅलो",
+        detected_intent="unknown",
+        corrected_intent="thanks",
+        source_call_id="12f2e5cf77111bb9fcdea0c4b56c1ac5",
+        status="approved"
+    )
+    context_engine.reload_semantic_corrections()
+    res = context_engine.process_turn("test_auto_12f2e5cf77111bb9fcdea0c4b56c1ac5_thanks_", "हॅलो", language="mr-IN")
+    expected = "thanks"
+    assert res["intent"] in (expected, "fare") if expected == "pass_inquiry" else res["intent"] == expected, f"Expected {expected}, got {res['intent']}"

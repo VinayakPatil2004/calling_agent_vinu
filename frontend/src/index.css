@@ -1,0 +1,317 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'SF Mono', 'Fira Code', ui-monospace, monospace;
+
+  /* Brand accents — Deep Editorial Blue & Coral Orange */
+  --color-accent: #1B3B6F;
+  --color-accent-hover: #142D56;
+  --color-accent-subtle: rgba(27, 59, 111, 0.08);
+  --color-accent-ring: rgba(27, 59, 111, 0.20);
+
+  --color-coral: #E86A4A;
+  --color-coral-hover: #D45738;
+  --color-coral-subtle: rgba(232, 106, 74, 0.12);
+
+  /* Surfaces — Warm Ivory canvas & crisp elevated cards */
+  --color-surface: #FAF7F2;
+  --color-surface-card: #FFFFFF;
+  --color-surface-raised: #FFFFFF;
+  --color-surface-inset: #F3EFE6;
+  --color-surface-subtle: #F8F5EE;
+  --color-surface-sidebar: #0F223D;
+  --color-surface-sidebar-hover: rgba(255, 255, 255, 0.07);
+  --color-surface-sidebar-active: rgba(232, 106, 74, 0.16);
+
+  /* Borders — warm ink hairline */
+  --color-border: rgba(19, 32, 56, 0.09);
+  --color-border-strong: rgba(19, 32, 56, 0.16);
+  --color-border-sidebar: rgba(255, 255, 255, 0.10);
+
+  /* Text hierarchy — Deep Editorial Ink (WCAG AA >= 4.5:1) */
+  --color-text-primary: #132038;
+  --color-text-secondary: #475569;
+  --color-text-muted: #556173;
+  --color-text-sidebar: rgba(255, 255, 255, 0.74);
+  --color-text-sidebar-active: #FFFFFF;
+
+  /* Semantic status — desaturated editorial tones */
+  --color-success: #1E7A56;
+  --color-success-subtle: rgba(30, 122, 86, 0.09);
+  --color-warning: #C86D2D;
+  --color-warning-subtle: rgba(200, 109, 45, 0.10);
+  --color-danger: #C84B4B;
+  --color-danger-subtle: rgba(200, 75, 75, 0.09);
+  --color-info: #1B3B6F;
+  --color-info-subtle: rgba(27, 59, 111, 0.08);
+
+  /* Spacing grid enforced at 4px/8px */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Radius — crisp, restrained */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-full: 9999px;
+
+  /* Subtle warm elevation */
+  --shadow-card: 0 1px 3px rgba(19, 32, 56, 0.05), 0 1px 2px rgba(19, 32, 56, 0.03);
+  --shadow-card-hover: 0 8px 20px -6px rgba(19, 32, 56, 0.10), 0 2px 4px -1px rgba(19, 32, 56, 0.04);
+
+  /* Transitions */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 150ms;
+}
+
+:root {
+  --font-sans: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'SF Mono', 'Fira Code', ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-surface);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+/* Minimal scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(19, 32, 56, 0.16);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(19, 32, 56, 0.28);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* Tabular numbers in clean sans-serif */
+.font-mono-nums {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Global transition preset */
+.transition-theme {
+  transition: all var(--duration-fast) var(--ease-out);
+}
+
+/* Button press state */
+.btn-press:active {
+  transform: scale(0.98);
+}
+
+/* Focus-visible ring */
+.focus-ring:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-surface-card), 0 0 0 4px var(--color-accent-ring);
+}
+
+/* Section / table header label */
+.micro-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--color-text-secondary);
+}
+
+/* Heading tight tracking */
+.heading-tight {
+  letter-spacing: -0.02em;
+}
+
+/* Card base */
+.card {
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-5);
+}
+
+.card-elevated {
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.card-elevated:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card-hover);
+}
+
+/* Table row hover */
+.table-row-hover:hover {
+  background: var(--color-surface-inset);
+}
+
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ============================================================ */
+/* GOVERNMENT / MUNICIPAL LEDGER TABLE & FORM SYSTEM            */
+/* ============================================================ */
+main table {
+  width: 100%;
+  border-collapse: collapse;
+  background-color: var(--color-surface-card);
+  border: 1px solid rgba(19, 32, 56, 0.14);
+  border-radius: 6px;
+}
+
+main table thead tr {
+  background-color: #EDF1F7 !important;
+  border-bottom: 2px solid #1B3B6F !important;
+}
+
+main table thead th {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #132038 !important;
+  padding: 11px 14px;
+  white-space: nowrap;
+}
+
+main table tbody tr {
+  border-bottom: 1px solid rgba(19, 32, 56, 0.09) !important;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+main table tbody tr:nth-child(even) {
+  background-color: #FAF8F4;
+}
+
+main table tbody tr:hover {
+  background-color: #EEF3FA !important;
+}
+
+main table tbody td {
+  padding: 11px 14px;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+
+/* Government-styled Form Controls */
+main form label,
+main form .form-label {
+  color: #132038;
+  font-weight: 600;
+}
+
+main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+main select,
+main textarea {
+  border: 1.5px solid rgba(19, 32, 56, 0.20) !important;
+  border-radius: 6px !important;
+  background-color: #FFFFFF !important;
+  color: #132038 !important;
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+
+main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):hover,
+main select:hover,
+main textarea:hover {
+  border-color: rgba(27, 59, 111, 0.45) !important;
+}
+
+main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):focus,
+main select:focus,
+main textarea:focus {
+  outline: none !important;
+  border-color: #1B3B6F !important;
+  box-shadow: 0 0 0 3px rgba(27, 59, 111, 0.16) !important;
+}
+
+main input[type="checkbox"],
+main input[type="radio"] {
+  accent-color: #1B3B6F;
+}
+
+/* Status badge base */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid;
+}
+
+/* Leaflet Map overrides */
+.leaflet-container {
+  font-family: inherit;
+  z-index: 1;
+  border-radius: inherit;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: var(--radius-lg);
+  box-shadow: 0 4px 16px -2px rgba(19, 32, 56, 0.12);
+  border: 1px solid var(--color-border);
+  padding: 0;
+  overflow: hidden;
+}
+
+.leaflet-popup-content {
+  margin: 12px 14px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--color-text-primary);
+}
+
+.leaflet-popup-tip {
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border);
+}
+
+/* Subtle pulse animation */
+@keyframes soft-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.75; transform: scale(1.08); }
+}
+
+.animate-soft-pulse {
+  animation: soft-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}

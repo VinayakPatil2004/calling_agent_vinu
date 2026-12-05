@@ -3,6 +3,8 @@ Central Pytest Fixtures and Deterministic Mocking Infrastructure.
 Phase 2: Guarantees 100% test isolation, zero database pollution, and zero external API dependencies.
 """
 import io
+import os
+import secrets
 import wave
 import math
 import struct
@@ -10,6 +12,10 @@ import base64
 from pathlib import Path
 from typing import Dict, Any, Optional
 import pytest
+
+# C-01: Configure an explicit test-session HS256 signing key when tests run without
+# an external ADMIN_JWT_SECRET env var (application code itself fails closed if unset).
+os.environ.setdefault("ADMIN_JWT_SECRET", secrets.token_hex(32))
 
 from backend.app.core.config import settings
 from backend.app.database.call_storage import call_storage

@@ -58,9 +58,10 @@ COMPILED_DIALECT_RULES = [
 # Type 1: Grievance / Complaint / Service Failure
 COMPILED_NEGATIVE_INTENT_PATTERN = re.compile(
     r'(?:मिळत\s*नाही|भेटत\s*नाही|दिला\s*नाही|दिले\s*नाही|नाही\s*दिला|चालत\s*नाही|चालू\s*नाही|'
-    r'पैसे\s*(?:कापले|कटले|गेले)|तिकीट\s*(?:आले|मिळाले|निघाले)\s*नाही|थांबली\s*नाही|'
+    r'परमिशन\s*नाही|परवानगी\s*नाही|अलाऊड\s*नाही|बदलता\s*येत\s*नाही|बदलण्याची\s*(?:परमिशन|परवानगी)\s*नाही|'
+    r'पैसे\s*(?:कापले|कटले|गेले)|जास्त\s*पैसे|तिकीट\s*(?:आले|मिळाले|निघाले)\s*नाही|थांबली\s*नाही|'
     r'उद्धट|तक्रार|कम्प्लेंट|शिकायत|problem|issue|failed|nahi\s*mila|nahi\s*diya|nahi\s*chalta|'
-    r'not\s*working|refused)',
+    r'permission\s*nahi|badalne\s*ki\s*permission|not\s*allowed|not\s*working|refused)',
     re.IGNORECASE
 )
 
@@ -84,7 +85,12 @@ DOMAIN_REQUIRED_ENTITIES: Dict[str, Set[str]] = {
     "pass_lifecycle": {"पास", "pass", "passes", "रिन्यू", "डुप्लिकेट", "renew"},
     "payment_modes": {"पेमेंट", "पैसे", "कॅश", "कॅशलेस", "upi", "qr", "gpay", "google pay", "phonepe", "paytm", "गुगल पे", "गूगल पे", "गूगलपे", "गुगलपे", "फोनपे", "फोन पे", "पेटीएम", "चलो कार्ड", "कंडक्टर ऑनलाईन", "ऑनलाइन", "pay"},
     "luggage_rules": {"सामान", "लगेज", "बॅग", "वस्तू", "वजन", "गोणी", "luggage", "baggage", "सायकल", "saman"},
-    "helpline_lost_found": {"हेल्पलाइन", "कस्टमर केअर", "हरवले", "विसरले", "गहाळ", "तक्रार", "helpline", "lost", "care", "फोन हरवला", "सामान विसरले", "विसरला"},
+    "helpline_lost_found": {
+        "हेल्पलाइन", "कस्टमर केअर", "हरवले", "हरवला", "हरवली", "विसरले", "विसरला", "विसरली",
+        "गहाळ", "तक्रार", "helpline", "lost", "care", "फोन हरवला", "मोबाईल हरवला",
+        "मोबाइल हरवला", "बॅग हरवली", "बॅग विसरली", "पर्स हरवली", "पाकीट हरवले", "सामान विसरले",
+        "haravla", "haravali", "visarla", "rahili", "kho gaya", "kho gayi", "takrar", "shikayat"
+    },
     "operating_hours": {"रात्री", "पहाटे", "सकाळी", "नाईट", "सुरू", "चालू", "शेवटची", "पहिली", "कधीपर्यंत", "timing", "hours", "first bus", "last bus", "night"},
     "concessions": {"सवलत", "सवलती", "मुलगा", "मुलगी", "बालक", "मुलांचे", "लहान", "ज्येष्ठ", "वय", "senior", "child", "children", "concession", "वयस्कर"},
     "accessibility": {"दिव्यांग", "अपंग", "व्हीलचेअर", "wheelchair", "अंध", "रॅम्प", "आरक्षित"},
@@ -262,14 +268,26 @@ class HybridPolicyEngine:
         # 1. Mask spatial & possessive postpositions
         cleaned = re.sub(r'(?:च्या|च्या\s*)?पासून[ा-ो]*', ' ', text)
         cleaned = re.sub(r'(?:आस|जवळ)पास[ा-ो]*', ' ', cleaned)
-        cleaned = re.sub(r'(?:मेरे|तेरे|उसके|उनके|हमारे|आपके|किसके|सबके|के|को)\s*पास\b', ' ', cleaned)
-        cleaned = re.sub(r'\bपास\s*में\b', ' ', cleaned)
+        cleaned = re.sub(r'(?<![\u0900-\u097F])(?:मेरे|तेरे|उसके|उनके|हमारे|आपके|किसके|सबके|के|को|से)\s*पास(?![\u0900-\u097F])', ' ', cleaned)
+        cleaned = re.sub(r'(?<![\u0900-\u097F])पास\s*(?:में|से|के)(?![\u0900-\u097F])', ' ', cleaned)
         cleaned = re.sub(r'(?:टाइम|time)\s*pass|टाइमपास', ' ', cleaned, flags=re.IGNORECASE)
 
+        # Traversal / verbal usage in English (e.g. 'does bus pass by CBS', 'will route 101 pass through')
+        cleaned = re.sub(r'\b(?:will|does|do|can|could|did|to|may|might|should|shall)\s+(?:the\s+)?(?:bus\s+)?pass\b', ' ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\bpass(?:es)?\s+(?:by|through|via|across|near|around|from|at)\b', ' ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\b(?:going\s+to|route\s+to)\s+pass\b', ' ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\bpass\s+(?:by\s+)?(?:cbs|nashik|road|stand|stop|circle|nagar|naka|phata)\b', ' ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\b(?:how\s+to|can\s+i)\s+pass\s+time\b', ' ', cleaned, flags=re.IGNORECASE)
+
+        # Traversal usage of 'pass' in Marathi & Hindi (colloquial loanword meaning crossing / traversal)
+        cleaned = re.sub(r'\b(?:वरून|हून|तून|ने|से)\s*(?:पास|pass)\b', ' ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\b(?:पास|pass)\s*(?:होते|होईल|होतो|होतात|होत|होती|होता|होणारा|होणारी|होणारे)\b', ' ', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\b(?:पास|pass)\s*(?:होती\s*है|होता\s*है|होगी|होगा|होते\s*हैं)\b', ' ', cleaned, flags=re.IGNORECASE)
+
         # 2. Multi-word pass compounds
-        if re.search(r'(?:ओपन|दैनिक|मासिक|विद्यार्थी|स्टुडंट|छात्र|साप्ताहिक|त्रैमासिक|daily|monthly|student|weekly|open)\s*पास', cleaned, re.IGNORECASE):
+        if re.search(r'(?:ओपन|दैनिक|मासिक|विद्यार्थी|स्टुडंट|छात्र|साप्ताहिक|त्रैमासिक|बस)\s*पास', cleaned, re.IGNORECASE):
             return True
-        if re.search(r'\b(?:open|daily|monthly|student|weekly)\s*pass(?:es)?\b', cleaned, re.IGNORECASE):
+        if re.search(r'\b(?:open|daily|monthly|student|weekly|bus)\s*pass(?:es)?\b', cleaned, re.IGNORECASE):
             return True
 
         # 3. Standalone or inflected pass tokens
@@ -514,12 +532,17 @@ class HybridPolicyEngine:
         self,
         query: str,
         language: str = "mr-IN",
-        confidence_threshold: float = 0.60
+        confidence_threshold: float = 0.60,
+        active_domain_entities: Optional[Iterable[str]] = None,
+        active_category: Optional[str] = None,
+        active_categories: Optional[Iterable[str]] = None,
+        context: Optional[Any] = None
     ) -> PolicyMatchResult:
         """
         Executes zero-latency hybrid keyword and token-overlap retrieval with domain entity gate.
         Captures the immutable PolicySnapshot reference ONCE at entry to guarantee 100% referential
         integrity across the entire query turn, even during concurrent reloads.
+        Supports multi-turn active domain entity and category inheritance across turns.
         """
         snapshot = self._snapshot
 
@@ -607,20 +630,80 @@ class HybridPolicyEngine:
             )
 
         # -----------------------------------------------------------------
+        # Multi-Turn Active Domain Entity & Category Resolution
+        # -----------------------------------------------------------------
+        inherited_cats: Set[str] = set()
+        inherited_entities: Set[str] = set()
+
+        if active_category:
+            inherited_cats.add(active_category)
+        if active_categories:
+            inherited_cats.update(active_categories)
+        if active_domain_entities:
+            inherited_entities.update(active_domain_entities)
+
+        if context is not None:
+            if isinstance(context, dict):
+                ctx_cat = context.get("active_policy_category") or context.get("last_policy_category") or context.get("active_category")
+                if ctx_cat:
+                    inherited_cats.add(ctx_cat)
+                inherited_cats.update(context.get("active_categories") or [])
+                inherited_entities.update(context.get("active_domain_entities") or [])
+                last_int = context.get("last_intent", "")
+                if not ctx_cat and last_int in ("pass", "student_pass_issuance", "day_pass_issuance", "all_pass_rates", "monthly_pass_issuance", "pass_pricing", "pass_issuance", "pass_lifecycle"):
+                    inherited_cats.add("pass_issuance")
+            else:
+                ctx_cat = getattr(context, "active_policy_category", None) or getattr(context, "last_policy_category", None)
+                if ctx_cat:
+                    inherited_cats.add(ctx_cat)
+                inherited_cats.update(getattr(context, "active_categories", None) or [])
+                inherited_entities.update(getattr(context, "active_domain_entities", None) or [])
+                last_int = getattr(context, "last_intent", "")
+                if not ctx_cat and last_int in ("pass", "student_pass_issuance", "day_pass_issuance", "all_pass_rates", "monthly_pass_issuance", "pass_pricing", "pass_issuance", "pass_lifecycle"):
+                    inherited_cats.add("pass_issuance")
+
+        for ent in list(inherited_entities):
+            ent_l = str(ent).lower()
+            if ent_l in ("pass", "bus_pass", "student_pass", "monthly_pass", "day_pass", "pass_issuance", "pass_pricing", "pass_lifecycle"):
+                inherited_cats.update({"pass_issuance", "pass_pricing", "pass_lifecycle"})
+            elif ent_l in ("luggage", "baggage", "saman"):
+                inherited_cats.add("luggage_rules")
+            elif ent_l in ("payment", "upi", "online"):
+                inherited_cats.add("payment_modes")
+            elif ent_l in DOMAIN_REQUIRED_ENTITIES:
+                inherited_cats.add(ent_l)
+
+        # If user has an active point-to-point journey and the current query does NOT contain a genuine pass entity,
+        # never inherit pass categories to avoid clobbering point-to-point journey fare estimates.
+        has_active_journey = False
+        if context is not None:
+            if isinstance(context, dict):
+                has_active_journey = bool(context.get("origin") and context.get("destination"))
+            else:
+                has_active_journey = bool(getattr(context, "origin", None) and getattr(context, "destination", None))
+
+        if has_active_journey and not has_pass_entity:
+            inherited_cats.difference_update({"pass_issuance", "pass_pricing", "pass_lifecycle"})
+
+        # -----------------------------------------------------------------
         # STEP 2: Strict Domain Entity Gating (P0 False-Positive Prevention)
         # -----------------------------------------------------------------
         allowed_categories = set()
 
-        # Pass categories strictly require genuine transit pass entity (rejecting spatial 'पासून' / 'आसपास')
-        if has_pass_entity:
+        # Pass categories strictly require genuine transit pass entity OR inherited pass context
+        has_inherited_pass = any(c in inherited_cats for c in ("pass_issuance", "pass_pricing", "pass_lifecycle"))
+        if has_pass_entity or has_inherited_pass:
             allowed_categories.add("pass_issuance")
             allowed_categories.add("pass_pricing")
             allowed_categories.add("pass_lifecycle")
 
-        # Other categories: exact token matching or boundary matching (NEVER raw substring 'req in norm_query')
+        # Other categories: exact token matching, boundary matching, or inherited context
         for cat, required_tokens in DOMAIN_REQUIRED_ENTITIES.items():
             if cat in ("pass_issuance", "pass_pricing", "pass_lifecycle"):
                 continue  # already gated above
+            if cat in inherited_cats:
+                allowed_categories.add(cat)
+                continue
             for req in required_tokens:
                 if req in q_tokens:
                     allowed_categories.add(cat)
@@ -690,53 +773,70 @@ class HybridPolicyEngine:
 
             policy_scores[pid] = score
 
-        if not policy_scores or max(policy_scores.values()) <= 0.0:
-            return PolicyMatchResult(
-                matched=False,
-                policy_id=None,
-                intent=None,
-                category=None,
-                confidence=0.0,
-                retrieval_score=0.0,
-                answer_text=None,
-                context_snippet=None,
-                handled_deterministically=False,
-                generation_id=snapshot.generation_id
-            )
-
-        # Specific Route Timing Guard: If the query asks for a specific bus route (e.g. 101, १०१),
+        # Specific Route Timing Guard: If the query asks for a specific bus route or route ID (e.g. 101, १०१, 6625, Route ID 5463),
         # do not match generic OPERATING_HOURS so the Route Engine can handle the timetable.
-        if re.search(r'\b\d{2,3}[a-zA-Z]?\b|[०-९]{2,3}', query):
+        if re.search(r'\b(?:route\s*(?:id)?\s*)?\d{2,5}[a-zA-Z]?\b|[०-९]{2,5}', query, re.IGNORECASE):
             for pid in list(policy_scores.keys()):
                 if pid.startswith("OPERATING_HOURS"):
                     del policy_scores[pid]
 
-        if not policy_scores or max(policy_scores.values()) <= 0.0:
-            return PolicyMatchResult(
-                matched=False,
-                policy_id=None,
-                intent=None,
-                category=None,
-                confidence=0.0,
-                retrieval_score=0.0,
-                answer_text=None,
-                context_snippet=None,
-                handled_deterministically=False,
-                generation_id=snapshot.generation_id
-            )
-
         # -----------------------------------------------------------------
-        # STEP 4: Sub-type Disambiguation (Renewal / Student / Day / Monthly / Weekly / Quarterly / General)
+        # STEP 4: Sub-type Disambiguation & Multi-Turn Context Follow-ups
         # -----------------------------------------------------------------
-        is_renewal_query = any(w in norm_query for w in ["रिन्यू", "संपला", "हरवला", "डुप्लिकेट", "renew", "lost pass", "duplicate", "validity", "मुदत", "एक्सपायरी"])
-        is_student_query = any(w in norm_query for w in ["विद्यार्थी", "कॉलेज", "शाळा", "student", "बोनाफाईड", "bonafide", "स्टुडंट", "छात्र", "शालेय"])
-        is_weekly_query = any(w in norm_query for w in ["७ दिवस", "7 दिवस", "सात दिवस", "साप्ताहिक", "weekly", "7 day", "७ दिवसांचा", "7 दिवसांचा"])
-        is_quarterly_query = any(w in norm_query for w in ["९० दिवस", "90 दिवस", "त्रैमासिक", "quarterly", "तीन महिने", "3 महिने", "९० दिवसांचा", "90 दिवसांचा"])
-        is_day_query = any(w in norm_query for w in ["1 दिवस", "१ दिवस", "एक दिवस", "1 day", "daily", "ओपन पास", "open pass", "चालत्या", "कंडक्टर", "1 divas", "ek divas"])
-        is_monthly_query = any(w in norm_query for w in ["मासिक", "महिना", "महिने", "३० दिवस", "30 दिवस", "monthly", "30 day"])
+        is_followup_turn = bool(inherited_cats)
 
-        if is_renewal_query and "PASS_RENEWAL_EXPIRY_014" in policy_scores:
-            policy_scores["PASS_RENEWAL_EXPIRY_014"] += 0.65
+        lost_belonging_markers = (
+            "मोबाईल", "मोबाइल", "फोन", "बॅग", "पिशवी", "पर्स", "पाकीट", "पाकिट",
+            "सामान", "लगेज", "वस्तू", "वस्तु", "mobile", "phone", "bag", "wallet", "purse", "luggage"
+        )
+        has_pass_token = any(pw in norm_query for pw in ["पास", "pass", "कार्ड", "card", "डुप्लिकेट", "duplicate", "रिन्यू", "renew"])
+        is_lost_belonging_query = any(bm in norm_query for bm in lost_belonging_markers) and any(
+            lm in norm_query for lm in ["हरवल", "विसर", "गहाळ", "राहिल", "छूट", "चोरी", "lost", "forgot", "left"]
+        ) and not has_pass_token
+
+        is_renewal_query = (not is_lost_belonging_query) and any(w in norm_query for w in [
+            "रिन्यू", "संपला", "हरवला", "डुप्लिकेट", "renew", "lost pass", "duplicate", "validity", "valid", "मुदत", "एक्सपायरी",
+            "कालावधी", "वैधता", "समाप्त", "खो गया", "हरवला तर"
+        ])
+        is_student_query = any(w in norm_query for w in [
+            "विद्यार्थी", "कॉलेज", "शाळा", "student", "बोनाफाईड", "bonafide", "स्टुडंट", "छात्र", "शालेय"
+        ])
+        is_weekly_query = any(w in norm_query for w in [
+            "७ दिवस", "7 दिवस", "सात दिवस", "साप्ताहिक", "weekly", "7 day", "७ दिवसांचा", "7 दिवसांचा"
+        ])
+        is_quarterly_query = any(w in norm_query for w in [
+            "९० दिवस", "90 दिवस", "त्रैमासिक", "quarterly", "तीन महिने", "3 महिने", "९० दिवसांचा", "90 दिवसांचा"
+        ])
+        is_day_query = any(w in norm_query for w in [
+            "1 दिवस", "१ दिवस", "एक दिवस", "1 day", "daily", "ओपन पास", "open pass", "चालत्या", "कंडक्टर", "1 divas", "ek divas",
+            "एका दिवसा", "1 दिवसा", "१ दिवसा", "एक दिवसा", "दिवसाचा", "दिवसाचे", "एक दिन", "1 दिन"
+        ])
+        is_monthly_query = any(w in norm_query for w in [
+            "मासिक", "महिना", "महिने", "३० दिवस", "30 दिवस", "monthly", "30 day"
+        ])
+        is_pricing_followup = any(w in norm_query for w in [
+            "किती", "पैसे", "खर्च", "दर", "किंमत", "लागतील", "पडेल", "शुल्क", "चार्ज",
+            "कितना", "कितने", "कीमत", "रेट",
+            "cost", "price", "rate", "rates", "fee", "how much", "charges", "charge"
+        ])
+        is_issuance_followup = any(w in norm_query for w in [
+            "कुठून", "कुठे", "कसा", "काढायचा", "काढू", "मिळेल", "मिळतो", "मिळंल", "भेटेल", "केंद्रावर", "काउंटर", "अर्ज", "अप्लाय", "कसा काढू",
+            "कहाँ", "कहाँ से", "कैसे", "मिलेगा", "बनवाएं", "बनेगा",
+            "where", "how to get", "where to get", "from where", "how to apply", "obtain"
+        ])
+        is_documents_followup = any(w in norm_query for w in [
+            "कागदपत्र", "कागदपत्रे", "डॉक्युमेंट", "डॉक्युमेंट्स", "बोनाफाईड", "ओळखपत्र", "कागदपत्रांची", "कागदपत्राची", "कागदपत्रे लागतात",
+            "दस्तावेज़", "पहचान पत्र",
+            "document", "documents", "bonafide", "id card", "proof"
+        ])
+
+        # Sub-type boosts for lost property, renewal, documentation, student, weekly, quarterly, day, monthly
+        if is_lost_belonging_query and "HELPLINE_LOST_FOUND_007" in policy_scores:
+            policy_scores["HELPLINE_LOST_FOUND_007"] += 0.90
+        elif is_renewal_query and "PASS_RENEWAL_EXPIRY_014" in policy_scores:
+            policy_scores["PASS_RENEWAL_EXPIRY_014"] += 0.85
+        elif is_documents_followup and "PASS_DOCUMENTS_REQUIRED_019" in policy_scores:
+            policy_scores["PASS_DOCUMENTS_REQUIRED_019"] += 0.85
         elif is_student_query and "PASS_STUDENT_003" in policy_scores:
             policy_scores["PASS_STUDENT_003"] += 0.60
         elif is_weekly_query and "PASS_WEEKLY_ISSUANCE_017" in policy_scores:
@@ -744,14 +844,63 @@ class HybridPolicyEngine:
         elif is_quarterly_query and "PASS_QUARTERLY_018" in policy_scores:
             policy_scores["PASS_QUARTERLY_018"] += 0.65
         elif is_day_query and "PASS_DAY_ISSUANCE_001" in policy_scores:
-            policy_scores["PASS_DAY_ISSUANCE_001"] += 0.50
+            policy_scores["PASS_DAY_ISSUANCE_001"] += 0.60
         elif is_monthly_query and "PASS_MONTHLY_ISSUANCE_002" in policy_scores:
-            policy_scores["PASS_MONTHLY_ISSUANCE_002"] += 0.50
-        elif any(c in allowed_categories for c in ["pass_issuance", "pass_pricing"]):
-            # Generic Pass query (e.g. "पास कुठे मिळतो?", "पास कसा काढायचा?")
-            # Boost PASS_GENERAL_COUNTERS_016 so it accurately handles generic inquiries
-            if "PASS_GENERAL_COUNTERS_016" in policy_scores:
+            policy_scores["PASS_MONTHLY_ISSUANCE_002"] += 0.60
+        elif is_pricing_followup and any(c in allowed_categories for c in ["pass_pricing", "pass_issuance"]):
+            if "student" in norm_query or any("student" in str(e).lower() for e in inherited_entities):
+                if "PASS_STUDENT_003" in policy_scores:
+                    policy_scores["PASS_STUDENT_003"] += 0.75
+            elif "PASS_RATES_SUMMARY_004" in policy_scores:
+                policy_scores["PASS_RATES_SUMMARY_004"] += 0.75
+        elif is_issuance_followup and any(c in allowed_categories for c in ["pass_issuance", "pass_pricing"]):
+            if any("student" in str(e).lower() for e in inherited_entities) and "PASS_STUDENT_003" in policy_scores:
+                policy_scores["PASS_STUDENT_003"] += 0.85
+            elif any(e in ("day_pass", "day_pass_issuance", "1_day", "daily_pass") or "day" in str(e).lower() for e in inherited_entities) and "PASS_DAY_ISSUANCE_001" in policy_scores:
+                policy_scores["PASS_DAY_ISSUANCE_001"] += 0.95
+            elif any("monthly" in str(e).lower() for e in inherited_entities) and "PASS_MONTHLY_ISSUANCE_002" in policy_scores:
+                policy_scores["PASS_MONTHLY_ISSUANCE_002"] += 0.85
+            elif "PASS_GENERAL_COUNTERS_016" in policy_scores:
+                policy_scores["PASS_GENERAL_COUNTERS_016"] += 0.75
+        elif any(c in allowed_categories for c in ["pass_issuance", "pass_pricing"]) and not is_followup_turn:
+            # Generic Pass query on turn 1 (e.g. "पास कुठे मिळतो?", "पास कसा काढायचा?")
+            is_generic_counter_query = any(w in norm_query for w in [
+                "कुठे", "कुठून", "कसा", "काढायचा", "काढू", "मिळेल", "मिळतो", "मिळंल", "भेटेल", "केंद्रावर", "काउंटर",
+                "where", "how to get", "obtain", "counter", "counters"
+            ])
+            if is_generic_counter_query and "PASS_GENERAL_COUNTERS_016" in policy_scores:
                 policy_scores["PASS_GENERAL_COUNTERS_016"] += 0.55
+
+        # Domain follow-up boosts for non-pass categories when inherited
+        if "luggage_rules" in allowed_categories and "LUGGAGE_RULES_006" in policy_scores:
+            if any(w in norm_query for w in ["वजन", "जास्त", "अतिरिक्त", "चार्ज", "शुल्क", "किलो", "मोफत", "weight", "extra", "excess", "kg"]):
+                policy_scores["LUGGAGE_RULES_006"] += 0.80
+
+        if "payment_modes" in allowed_categories and "PAYMENT_MODES_UPI_005" in policy_scores:
+            if any(w in norm_query for w in ["गुगल पे", "फोनपे", "पेटीएम", "कॅश", "ऑनलाइन", "कंडक्टर", "चालेल", "स्वीकार", "gpay", "phonepe", "upi", "qr", "cash", "online"]):
+                policy_scores["PAYMENT_MODES_UPI_005"] += 0.80
+
+        if "concessions" in allowed_categories and "CONCESSIONS_DISCOUNT_009" in policy_scores:
+            if any(w in norm_query for w in ["सवलत", "सवलती", "मुलगा", "मुलगी", "बालक", "लहान", "ज्येष्ठ", "वय", "senior", "child", "concession"]):
+                policy_scores["CONCESSIONS_DISCOUNT_009"] += 0.80
+
+        if "operating_hours" in allowed_categories and "OPERATING_HOURS_008" in policy_scores:
+            if any(w in norm_query for w in ["रात्री", "पहाटे", "सकाळी", "नाईट", "सुरू", "चालू", "शेवटची", "पहिली", "timing", "hours", "night", "last"]):
+                policy_scores["OPERATING_HOURS_008"] += 0.80
+
+        if not policy_scores or max(policy_scores.values()) <= 0.0:
+            return PolicyMatchResult(
+                matched=False,
+                policy_id=None,
+                intent=None,
+                category=None,
+                confidence=0.0,
+                retrieval_score=0.0,
+                answer_text=None,
+                context_snippet=None,
+                handled_deterministically=False,
+                generation_id=snapshot.generation_id
+            )
 
         # Sort candidates
         sorted_candidates = sorted(policy_scores.items(), key=lambda x: x[1], reverse=True)

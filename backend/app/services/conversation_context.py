@@ -12,11 +12,19 @@ Phase 4.1 Upgrades:
 - Strict session isolation and graceful error recovery.
 """
 import re
+import os
 import time
+import json
+import uuid
 import logging
+import threading
+from contextlib import contextmanager
+from collections.abc import MutableMapping
 from datetime import datetime, timezone, timedelta
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any, Tuple, Callable
 from pydantic import BaseModel, Field
+
+from backend.app.core.config import settings
 
 from backend.app.services.route_engine import route_engine, JourneySearchResult, DirectRouteOption, parse_natural_departure_time
 from backend.app.services.timetable_engine import timetable_engine, TimetableResponse
@@ -39,9 +47,9 @@ TERMINATION_PATTERNS = [
     r'(?<![\u0900-\u097F])(?:बंद\s*कर\s*देंगे|बंद\s*कर\s*दो|बंद\s*करो|कॉल\s*काट\s*दो|कॉल\s*रख\s*दो)(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:कॉल\s*बंद\s*करा|कॉल\s*कट\s*करा|फोन\s*ठेवा|थांबवा|बस\s*बंद\s*करा)(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:ठेवू|ठेवू\s*का|ठेवतो|ठेवते|ठेवतो\s*मी|ठेवू\s*मी|फोन\s*ठेवू|फोन\s*ठेवतो|फोन\s*ठेवा|कॉल\s*ठेवू|कॉल\s*ठेवतो)(?![\u0900-\u097F])',
-    r'(?<![\u0900-\u097F])(?:फोन|कॉल)?\s*कट\s*(?:करा|करू|करतो|करना|कर\s*दो|करो|कीजिए|हो\s*गया|झाला)?(?![\u0900-\u097F])',
-    r'(?<![\u0900-\u097F])(?:झाले|झालं|झाला|काम\s*झाले|काम\s*झालं|झालं\s*माझं|काम\s*पूर्ण\s*झाले)(?![\u0900-\u097F])',
-    r'(?<![\u0900-\u097F])(?:हा\s*जी\s*बस|बस\s*आता|बस\s*दादा|बस\s*भाऊ|बस\s*सर)(?![\u0900-\u097F])',
+    r'(?<![\u0900-\u097F])(?:(?:फोन|कॉल)\s*कट\s*(?:करा|करू|करतो|करना|कर\s*दो|करो|कीजिए|हो\s*गया|झाला)?|कट\s*(?:करा|कर\s*दो|करो|कीजिए))(?![\u0900-\u097F])',
+    r'(?:^\s*(?:झाले|झालं|झाला)\s*[\.\!।]?\s*$|(?<![\u0900-\u097F])(?:काम\s*झाले|काम\s*झालं|झालं\s*माझं|काम\s*पूर्ण\s*झाले)(?![\u0900-\u097F]))',
+    r'^\s*(?:हा\s*जी\s*बस|बस\s*आता|बस\s*दादा|बस\s*भाऊ|बस\s*सर)\s*[\.\!।]?\s*$',
     r'(?<![\u0900-\u097F])(?:नाही\s*(?:धन्यवाद|थँक्यू|काही\s*नको))(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:ओके|ठीक\s*आहे|चला|हो)\s*(?:बाय|टाटा|अलविदा)(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:धन्यवाद|थँक्यू|थैंक\s*यू)\s*(?:बाय|अलविदा|टाटा)(?![\u0900-\u097F])'
@@ -88,21 +96,641 @@ class SessionTransitContext(BaseModel):
     last_intent: str = "general"
     last_relevant_intent: str = "general"
     pending_clarification: Optional[str] = None
+    pending_complaint_bus: bool = False
     last_response_text: Optional[str] = None
+    recent_turns: List[Dict[str, str]] = Field(default_factory=list)
     is_terminated: bool = False
     turn_count: int = 0
     created_at: float = Field(default_factory=time.time)
     last_active: float = Field(default_factory=time.time)
+    version: int = 1
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    active_policy_category: Optional[str] = None
+    active_domain_entities: List[str] = Field(default_factory=list)
+
+    def inherit_from(self, source: "SessionTransitContext", preserve_journey: bool = True) -> "SessionTransitContext":
+        """
+        Inherits structured state from a parent or prior session context.
+        Ensures state continuity across multi-turn queries and reconnected calls.
+        """
+        if preserve_journey:
+            self.origin = source.origin
+            self.destination = source.destination
+            self.origin_display = source.origin_display
+            self.destination_display = source.destination_display
+            self.current_location = source.current_location
+            self.current_location_display = source.current_location_display
+            self.current_location_station_ids = list(source.current_location_station_ids)
+            self.current_location_lat = source.current_location_lat
+            self.current_location_lon = source.current_location_lon
+            self.selected_route_id = source.selected_route_id
+            self.selected_rno = source.selected_rno
+            self.selected_route_name = source.selected_route_name
+            self.selected_hospital_id = source.selected_hospital_id
+            self.selected_hospital_name = source.selected_hospital_name
+            self.boarding_stop_id = source.boarding_stop_id
+            self.boarding_stop_name = source.boarding_stop_name
+            self.alighting_stop_id = source.alighting_stop_id
+            self.alighting_stop_name = source.alighting_stop_name
+            self.last_direct_routes = [dict(r) for r in source.last_direct_routes]
+            self.last_transfer_routes = [dict(r) for r in source.last_transfer_routes]
+            self.last_fare_estimate = dict(source.last_fare_estimate) if source.last_fare_estimate else None
+            self.last_timetable_response = dict(source.last_timetable_response) if source.last_timetable_response else None
+            self.route_search_completed = source.route_search_completed
+
+        self.language = source.language
+        self.language_locked = source.language_locked
+        self.awaiting_language_selection = False
+        self.pronounce_numbers_in_words = source.pronounce_numbers_in_words
+        self.pronounce_numbers_lang = source.pronounce_numbers_lang
+        self.last_intent = source.last_intent
+        self.last_relevant_intent = source.last_relevant_intent
+        self.pending_complaint_bus = source.pending_complaint_bus
+        self.recent_turns = list(source.recent_turns)
+        self.active_policy_category = source.active_policy_category
+        self.active_domain_entities = list(source.active_domain_entities)
+        if source.caller_phone and not self.caller_phone:
+            self.caller_phone = source.caller_phone
+        self.last_active = time.time()
+        self.version += 1
+        return self
+
+
+class RedisConnectionManager:
+    """
+    Manages robust connection pooling, exponential backoff reconnects,
+    and degraded-state tracking for Redis cluster shared memory.
+    """
+    def __init__(
+        self,
+        redis_url: str = "",
+        max_connections: int = 50,
+        socket_timeout: float = 2.0,
+        socket_connect_timeout: float = 2.0,
+        health_check_interval: int = 30,
+        backoff_base: float = 0.2,
+        backoff_max: float = 10.0,
+        backoff_factor: float = 2.0
+    ):
+        self.redis_url = redis_url
+        self.max_connections = max_connections
+        self.socket_timeout = socket_timeout
+        self.socket_connect_timeout = socket_connect_timeout
+        self.health_check_interval = health_check_interval
+        self.backoff_base = backoff_base
+        self.backoff_max = backoff_max
+        self.backoff_factor = backoff_factor
+
+        self.pool: Optional[Any] = None
+        self.client: Optional[Any] = None
+        self.is_configured: bool = bool(redis_url)
+        self.is_available: bool = False
+        self.is_degraded: bool = False
+        self.last_error: Optional[str] = None
+        self.degraded_since: Optional[float] = None
+        self.consecutive_failures: int = 0
+        self.total_operations: int = 0
+        self.failed_operations: int = 0
+        self.last_attempt_time: float = 0.0
+        self.current_backoff: float = backoff_base
+        self._lock = threading.RLock()
+
+        if self.redis_url:
+            self.connect(self.redis_url)
+
+    def connect(self, redis_url: str) -> bool:
+        with self._lock:
+            self.redis_url = redis_url
+            self.is_configured = bool(redis_url)
+            if not self.is_configured:
+                self.pool = None
+                self.client = None
+                self.is_available = False
+                self.is_degraded = False
+                self.last_error = None
+                self.degraded_since = None
+                self.consecutive_failures = 0
+                return False
+
+            try:
+                import redis
+                self.pool = redis.ConnectionPool.from_url(
+                    self.redis_url,
+                    max_connections=self.max_connections,
+                    socket_timeout=self.socket_timeout,
+                    socket_connect_timeout=self.socket_connect_timeout,
+                    retry_on_timeout=True,
+                    health_check_interval=self.health_check_interval,
+                    decode_responses=True
+                )
+                self.client = redis.Redis(connection_pool=self.pool)
+                self.client.ping()
+                self.is_available = True
+                self.is_degraded = False
+                self.last_error = None
+                self.degraded_since = None
+                self.consecutive_failures = 0
+                self.current_backoff = self.backoff_base
+                logger.info(f"[RedisConnManager] Connected to Redis pool (max_connections={self.max_connections}) at {self.redis_url}")
+                return True
+            except Exception as ex:
+                self.last_error = str(ex)
+                self.is_available = False
+                self.is_degraded = True
+                self.degraded_since = time.time()
+                self.consecutive_failures += 1
+                self.last_attempt_time = time.time()
+                logger.warning(f"[RedisConnManager] Initial Redis connection failed ({ex}). Cluster state DEGRADED.")
+                return False
+
+    def get_client(self) -> Optional[Any]:
+        """
+        Returns active Redis client if healthy or ready to retry backoff.
+        Implements exponential backoff to avoid hammering a dead Redis.
+        """
+        with self._lock:
+            if not self.is_configured:
+                return None
+
+            now = time.time()
+            if self.is_degraded:
+                # Check if backoff window has elapsed to probe reconnection
+                if now - self.last_attempt_time >= self.current_backoff:
+                    self.last_attempt_time = now
+                    try:
+                        if self.client is not None:
+                            self.client.ping()
+                            self.is_available = True
+                            self.is_degraded = False
+                            self.degraded_since = None
+                            self.consecutive_failures = 0
+                            self.current_backoff = self.backoff_base
+                            logger.info(f"[RedisConnManager] Redis connection restored at {self.redis_url}. Degraded state CLEARED.")
+                            return self.client
+                    except Exception as ex:
+                        self.consecutive_failures += 1
+                        self.last_error = str(ex)
+                        self.current_backoff = min(self.current_backoff * self.backoff_factor, self.backoff_max)
+                        logger.debug(f"[RedisConnManager] Redis probe failed ({ex}). Next retry in {self.current_backoff:.1f}s")
+                return None
+
+            return self.client
+
+    def record_failure(self, error: Exception) -> None:
+        with self._lock:
+            self.failed_operations += 1
+            self.total_operations += 1
+            self.consecutive_failures += 1
+            self.last_error = str(error)
+            if not self.is_degraded:
+                self.is_degraded = True
+                self.degraded_since = time.time()
+                self.last_attempt_time = time.time()
+                self.current_backoff = self.backoff_base
+                logger.warning(f"[RedisConnManager] Redis failure observed ({error}). Transitioning to DEGRADED mode.")
+
+    def record_success(self) -> None:
+        with self._lock:
+            self.total_operations += 1
+            if self.is_degraded:
+                self.is_degraded = False
+                self.degraded_since = None
+                self.consecutive_failures = 0
+                self.current_backoff = self.backoff_base
+                logger.info("[RedisConnManager] Redis operation succeeded. Degraded state CLEARED.")
+
+    def get_pool_stats(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "max_connections": self.max_connections,
+                "is_configured": self.is_configured,
+                "is_available": self.is_available,
+                "is_degraded": self.is_degraded,
+                "degraded_since": self.degraded_since,
+                "consecutive_failures": self.consecutive_failures,
+                "current_backoff_seconds": self.current_backoff,
+                "total_operations": self.total_operations,
+                "failed_operations": self.failed_operations
+            }
+
+
+class RedisStateMapping(MutableMapping):
+    """
+    Thread-safe, process-isolated dictionary-like mapping with transparent Redis synchronization.
+    Supports local in-memory fallback when Redis is absent or offline.
+    """
+    def __init__(
+        self,
+        prefix: str,
+        ttl_seconds: int = 1800,
+        model_cls: type = SessionTransitContext,
+        conn_manager: Optional[RedisConnectionManager] = None
+    ):
+        self.prefix = prefix
+        self.ttl = int(ttl_seconds)
+        self.model_cls = model_cls
+        self.conn_manager = conn_manager
+        self._local: Dict[str, Any] = {}
+        self._lock = threading.RLock()
+
+    def _redis_key(self, key: str) -> str:
+        return f"{self.prefix}{key}"
+
+    def _get_redis(self) -> Optional[Any]:
+        if self.conn_manager:
+            return self.conn_manager.get_client()
+        return None
+
+    def is_cluster_replicated(self, key: str) -> bool:
+        """Returns True if the key is safely stored and accessible in shared Redis."""
+        with self._lock:
+            r = self._get_redis()
+            if r is not None:
+                try:
+                    exists = bool(r.exists(self._redis_key(key)))
+                    if exists and self.conn_manager:
+                        self.conn_manager.record_success()
+                    return exists
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+            return False
+
+    def __getitem__(self, key: str) -> Any:
+        with self._lock:
+            # Check local first for manual aging or test overrides
+            if key in self._local:
+                local_obj = self._local[key]
+                # If locally aged beyond TTL, keep local object so expiry checks function
+                if getattr(local_obj, "last_active", 0) < time.time() - self.ttl:
+                    return local_obj
+
+                r = self._get_redis()
+                if r is not None:
+                    try:
+                        raw = r.get(self._redis_key(key))
+                        if raw is None:
+                            # Authoritative deletion in Redis by peer worker
+                            del self._local[key]
+                            if self.conn_manager:
+                                self.conn_manager.record_success()
+                            raise KeyError(key)
+                        redis_obj = self.model_cls.model_validate_json(raw)
+                        if hasattr(redis_obj, "metadata"):
+                            redis_obj.metadata["is_degraded"] = False
+                            redis_obj.metadata["storage_mode"] = "cluster_replicated"
+                        if (getattr(redis_obj, "last_active", 0) > getattr(local_obj, "last_active", 0) or
+                            getattr(redis_obj, "turn_count", 0) > getattr(local_obj, "turn_count", 0) or
+                            getattr(redis_obj, "version", 0) > getattr(local_obj, "version", 0)):
+                            self._local[key] = redis_obj
+                            if self.conn_manager:
+                                self.conn_manager.record_success()
+                            return redis_obj
+                        if self.conn_manager:
+                            self.conn_manager.record_success()
+                    except KeyError:
+                        raise
+                    except Exception as ex:
+                        if self.conn_manager:
+                            self.conn_manager.record_failure(ex)
+                        logger.debug(f"[RedisStateMapping] Redis get error: {ex}")
+                else:
+                    if hasattr(local_obj, "metadata"):
+                        local_obj.metadata["is_degraded"] = True
+                        local_obj.metadata["storage_mode"] = "local_unreplicated"
+                return local_obj
+
+            r = self._get_redis()
+            if r is not None:
+                try:
+                    raw = r.get(self._redis_key(key))
+                    if raw is not None:
+                        obj = self.model_cls.model_validate_json(raw)
+                        if hasattr(obj, "metadata"):
+                            obj.metadata["is_degraded"] = False
+                            obj.metadata["storage_mode"] = "cluster_replicated"
+                        self._local[key] = obj
+                        if self.conn_manager:
+                            self.conn_manager.record_success()
+                        return obj
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    logger.debug(f"[RedisStateMapping] Redis get error ({ex}), falling back to local for {key}")
+
+            raise KeyError(key)
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        with self._lock:
+            if isinstance(value, dict):
+                value = self.model_cls(**value)
+            self._local[key] = value
+
+            r = self._get_redis()
+            if r is not None:
+                try:
+                    payload = value.model_dump_json() if hasattr(value, "model_dump_json") else json.dumps(value)
+                    r.setex(self._redis_key(key), self.ttl, payload)
+                    if hasattr(value, "metadata"):
+                        value.metadata["is_degraded"] = False
+                        value.metadata["storage_mode"] = "cluster_replicated"
+                    if self.conn_manager:
+                        self.conn_manager.record_success()
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    if hasattr(value, "metadata"):
+                        value.metadata["is_degraded"] = True
+                        value.metadata["storage_mode"] = "local_unreplicated"
+                        value.metadata["degraded_reason"] = str(ex)
+                    logger.warning(
+                        f"[RedisStateMapping] Write to Redis failed ({ex}) for key '{key}'. "
+                        f"Session stored only in process-local heap. Non-distributed state risk."
+                    )
+            else:
+                if hasattr(value, "metadata"):
+                    value.metadata["is_degraded"] = True
+                    value.metadata["storage_mode"] = "local_unreplicated"
+
+    def __delitem__(self, key: str) -> None:
+        with self._lock:
+            self._local.pop(key, None)
+            r = self._get_redis()
+            if r is not None:
+                try:
+                    r.delete(self._redis_key(key))
+                    if self.conn_manager:
+                        self.conn_manager.record_success()
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    logger.warning(f"[RedisStateMapping] Failed to delete key {key} from Redis: {ex}")
+
+    def __iter__(self):
+        return iter(list(self.keys()))
+
+    def __len__(self) -> int:
+        return len(list(self.keys()))
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        with self._lock:
+            r = self._get_redis()
+            if r is not None:
+                try:
+                    exists = bool(r.exists(self._redis_key(key)))
+                    if not exists and key in self._local:
+                        del self._local[key]
+                    if self.conn_manager:
+                        self.conn_manager.record_success()
+                    return exists
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    logger.debug(f"[RedisStateMapping] Redis exists error: {ex}")
+            return key in self._local
+
+    def get(self, key: str, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def keys(self) -> List[str]:
+        with self._lock:
+            all_keys = set(self._local.keys())
+            r = self._get_redis()
+            if r is not None:
+                try:
+                    pattern = f"{self.prefix}*"
+                    cursor = 0
+                    while True:
+                        cursor, matched = r.scan(cursor=cursor, match=pattern, count=100)
+                        for k in matched:
+                            if isinstance(k, bytes):
+                                k = k.decode("utf-8")
+                            all_keys.add(k[len(self.prefix):])
+                        if cursor == 0:
+                            break
+                    if self.conn_manager:
+                        self.conn_manager.record_success()
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    logger.debug(f"[RedisStateMapping] Redis scan keys error: {ex}")
+            return list(all_keys)
+
+    def values(self) -> List[Any]:
+        with self._lock:
+            res = []
+            for k in self.keys():
+                v = self.get(k)
+                if v is not None:
+                    res.append(v)
+            return res
+
+    def items(self) -> List[Tuple[str, Any]]:
+        with self._lock:
+            res = []
+            for k in self.keys():
+                v = self.get(k)
+                if v is not None:
+                    res.append((k, v))
+            return res
+
+    def clear(self) -> None:
+        with self._lock:
+            r = self._get_redis()
+            if r is not None:
+                try:
+                    pattern = f"{self.prefix}*"
+                    cursor = 0
+                    while True:
+                        cursor, matched = r.scan(cursor=cursor, match=pattern, count=100)
+                        if matched:
+                            r.delete(*matched)
+                        if cursor == 0:
+                            break
+                    if self.conn_manager:
+                        self.conn_manager.record_success()
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    logger.warning(f"[RedisStateMapping] Redis clear error: {ex}")
+            self._local.clear()
+
+
+class SessionDistributedLock:
+    """
+    Distributed mutual exclusion lock for session state mutations.
+    Uses Redis atomic SET NX PX with owner token and Lua CAS release;
+    falls back to threading.RLock in standalone or degraded mode.
+    """
+    def __init__(
+        self,
+        session_id: str,
+        conn_manager: Optional[RedisConnectionManager],
+        thread_lock: threading.RLock,
+        timeout: float = 5.0,
+        lock_ttl_ms: int = 5000
+    ):
+        self.session_id = session_id
+        self.conn_manager = conn_manager
+        self._thread_lock = thread_lock
+        self.timeout = timeout
+        self.lock_ttl_ms = lock_ttl_ms
+        self.lock_key = f"citylinc:lock:session:{session_id}"
+        self.token = f"worker_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        self.acquired_redis = False
+        self.acquired_thread = False
+
+    def __enter__(self):
+        # 1. Acquire thread lock for intra-process concurrency safety
+        self.acquired_thread = self._thread_lock.acquire(timeout=self.timeout)
+
+        # 2. Acquire Redis distributed lock for multi-worker safety
+        r = self.conn_manager.get_client() if self.conn_manager else None
+        if r is not None:
+            start_t = time.time()
+            while time.time() - start_t < self.timeout:
+                try:
+                    res = r.set(self.lock_key, self.token, nx=True, px=self.lock_ttl_ms)
+                    if res:
+                        self.acquired_redis = True
+                        if self.conn_manager:
+                            self.conn_manager.record_success()
+                        break
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    logger.debug(f"[SessionDistributedLock] Redis lock acquire error: {ex}")
+                    break
+                time.sleep(0.01)
+            if not self.acquired_redis and r is not None:
+                logger.warning(f"[SessionDistributedLock] Contention timeout for session {self.session_id}")
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.acquired_redis:
+            r = self.conn_manager.get_client() if self.conn_manager else None
+            if r is not None:
+                LUA_RELEASE = """
+                if redis.call('get', KEYS[1]) == ARGV[1] then
+                    return redis.call('del', KEYS[1])
+                else
+                    return 0
+                end
+                """
+                try:
+                    r.eval(LUA_RELEASE, 1, self.lock_key, self.token)
+                    if self.conn_manager:
+                        self.conn_manager.record_success()
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    logger.debug(f"[SessionDistributedLock] Redis lock release error: {ex}")
+            self.acquired_redis = False
+
+        if self.acquired_thread:
+            self._thread_lock.release()
+            self.acquired_thread = False
 
 
 class ContextEngine:
     """Manages multi-turn transit dialog context across active sessions and returning callers."""
 
-    def __init__(self):
-        self.sessions: Dict[str, SessionTransitContext] = {}
-        self.caller_memory: Dict[str, SessionTransitContext] = {}  # Rolling 30-min memory keyed by caller phone
+    def __init__(self, redis_url: Optional[str] = None):
+        self.redis_url = redis_url or settings.REDIS_URL or ""
+        self.conn_manager = RedisConnectionManager(redis_url=self.redis_url)
+        self._thread_locks: Dict[str, threading.RLock] = {}
+        self._global_thread_lock = threading.RLock()
+
+        self.sessions = RedisStateMapping(
+            prefix="citylinc:session:",
+            ttl_seconds=int(settings.SESSION_TTL_SECONDS) if hasattr(settings, "SESSION_TTL_SECONDS") else 1800,
+            model_cls=SessionTransitContext,
+            conn_manager=self.conn_manager
+        )
+        self.caller_memory = RedisStateMapping(
+            prefix="citylinc:caller:",
+            ttl_seconds=1800,
+            model_cls=SessionTransitContext,
+            conn_manager=self.conn_manager
+        )
         self.semantic_corrections: Dict[str, Dict[str, Any]] = {}
         self.reload_semantic_corrections()
+
+    @property
+    def is_redis_available(self) -> bool:
+        return self.conn_manager.is_available
+
+    @is_redis_available.setter
+    def is_redis_available(self, value: bool):
+        self.conn_manager.is_available = value
+
+    @property
+    def is_degraded(self) -> bool:
+        return self.conn_manager.is_degraded
+
+    @is_degraded.setter
+    def is_degraded(self, value: bool):
+        self.conn_manager.is_degraded = bool(value)
+
+    @property
+    def redis_client(self) -> Optional[Any]:
+        return self.conn_manager.get_client()
+
+    @redis_client.setter
+    def redis_client(self, value: Optional[Any]):
+        self.conn_manager.client = value
+        self.conn_manager.is_available = bool(value)
+
+    def configure_redis(self, redis_url: str) -> bool:
+        """Configures or reconnects Redis client."""
+        self.redis_url = redis_url
+        return self.conn_manager.connect(redis_url)
+
+    def session_lock(self, session_id: str, timeout: float = 5.0) -> SessionDistributedLock:
+        """Context manager providing distributed lock for session mutations."""
+        with self._global_thread_lock:
+            if session_id not in self._thread_locks:
+                self._thread_locks[session_id] = threading.RLock()
+            t_lock = self._thread_locks[session_id]
+
+        return SessionDistributedLock(
+            session_id=session_id,
+            conn_manager=self.conn_manager,
+            thread_lock=t_lock,
+            timeout=timeout
+        )
+
+    def is_session_cluster_replicated(self, session_id: str) -> bool:
+        """Returns True if the session state is safely replicated across the Redis cluster."""
+        return self.sessions.is_cluster_replicated(session_id)
+
+    def get_health_status(self) -> Dict[str, Any]:
+        """Returns health and distributed readiness metrics."""
+        return {
+            "mode": "redis" if self.is_redis_available else "standalone",
+            "redis_connected": bool(self.is_redis_available and not self.is_degraded),
+            "is_degraded": self.is_degraded,
+            "degraded_since": self.conn_manager.degraded_since,
+            "consecutive_failures": self.conn_manager.consecutive_failures,
+            "redis_url": self.redis_url if self.is_redis_available else None,
+            "active_sessions_count": len(self.sessions),
+            "cached_callers_count": len(self.caller_memory),
+            "approved_corrections_count": len(self.semantic_corrections),
+            "connection_pool": self.conn_manager.get_pool_stats()
+        }
+
+    def save_context(self, ctx: SessionTransitContext) -> None:
+        """Persists session context to Redis and local store."""
+        if not ctx or not ctx.session_id:
+            return
+        ctx.last_active = time.time()
+        ctx.version += 1
+        self.sessions[ctx.session_id] = ctx
 
     def reload_semantic_corrections(self) -> int:
         """Loads all supervisor-approved semantic corrections from storage into fast in-memory dictionary."""
@@ -118,7 +746,7 @@ class ContextEngine:
             logger.warning(f"[ContextEngine] Failed to load semantic corrections: {err}")
             return 0
 
-    def get_or_create_context(self, session_id: str, language: str = "mr-IN") -> SessionTransitContext:
+    def get_or_create_context(self, session_id: str, language: str = "mr-IN", caller_phone: Optional[str] = None) -> SessionTransitContext:
         """Retrieves or creates context state for a session."""
         norm_lang = "mr-IN"
         if language:
@@ -129,13 +757,18 @@ class ContextEngine:
             elif language.startswith("en"):
                 norm_lang = "en-IN"
 
-        if session_id not in self.sessions:
-            self.sessions[session_id] = SessionTransitContext(session_id=session_id, language=norm_lang)
+        ctx = self.sessions.get(session_id)
+        if ctx is None:
+            ctx = SessionTransitContext(session_id=session_id, language=norm_lang, caller_phone=caller_phone)
             logger.info(f"Initialized new transit context for session: {session_id}")
-        ctx = self.sessions[session_id]
+        else:
+            if caller_phone and not ctx.caller_phone:
+                ctx.caller_phone = caller_phone
+
         ctx.last_active = time.time()
         if not ctx.language_locked:
             ctx.language = norm_lang
+        self.sessions[session_id] = ctx
         return ctx
 
     def get_context(self, session_id: str) -> Optional[SessionTransitContext]:
@@ -158,7 +791,10 @@ class ContextEngine:
             ctx.selected_rno = None
             ctx.selected_route_id = None
             ctx.selected_route_name = None
+            ctx.active_policy_category = None
+            ctx.active_domain_entities = []
             ctx.last_intent = "negation"
+            self.save_context(ctx)
 
     def purge_caller_memory(self, caller_phone: str):
         """Completely removes stored cross-call context for a phone number."""
@@ -223,22 +859,24 @@ class ContextEngine:
             return None
 
         ctx.last_active = time.time()
+        self.caller_memory[norm_phone] = ctx
         return ctx
 
     def attach_returning_context(self, caller_phone: str, new_session_id: str) -> Optional[SessionTransitContext]:
-        """Attaches preserved caller memory to a new call session upon reconnect."""
+        """Attaches preserved caller memory to a new call session upon reconnect with context inheritance."""
         saved_ctx = self.get_returning_caller_context(caller_phone)
         if not saved_ctx:
             return None
 
-        saved_ctx.session_id = new_session_id
-        saved_ctx.caller_phone = caller_phone
-        saved_ctx.language_locked = True
-        saved_ctx.awaiting_language_selection = False
-        saved_ctx.last_active = time.time()
-        self.sessions[new_session_id] = saved_ctx
+        new_ctx = SessionTransitContext(session_id=new_session_id)
+        new_ctx.inherit_from(saved_ctx, preserve_journey=True)
+        new_ctx.caller_phone = caller_phone
+        new_ctx.language_locked = True
+        new_ctx.awaiting_language_selection = False
+        new_ctx.last_active = time.time()
+        self.sessions[new_session_id] = new_ctx
         logger.info(f"[ContextEngine] Restored cross-call context for {caller_phone} into session {new_session_id}")
-        return saved_ctx
+        return new_ctx
 
     def generate_reconnection_greeting(self, ctx: SessionTransitContext, lang: str = "mr-IN") -> str:
         """Generates courteous, natural conversational greeting welcoming back a reconnected caller."""
@@ -417,7 +1055,7 @@ class ContextEngine:
             "लगेज", "सामान", "चलो", "स्मार्ट", "सवलत", "सवलती", "दिव्यांग", "अपंग", "ज्येष्ठ", "रुग्णालय", "दवाखाना", "हॉस्पिटल",
             "पाकीट", "पर्स", "विसर", "हरवल", "छूट", "buses", "routes", "stops", "stations", "fares", "tickets",
             "timetable", "schedule", "timing", "depot", "conductor", "helpline", "complaint", "lost",
-            "luggage", "baggage", "concession", "hospital", "transit", "chalo"
+            "luggage", "baggage", "concession", "hospital", "transit", "chalo", "माणूस", "माणसा", "ऑपरेटर", "operator", "human"
         )
         if any(any(w.startswith(p) for p in transit_prefixes) for w in words):
             return True
@@ -429,7 +1067,14 @@ class ContextEngine:
             "bus", "buses", "route", "routes", "stop", "stops", "station", "stations", "fare", "fares", "ticket", "tickets",
             "timetable", "schedule", "timing", "timings", "depot", "conductor", "helpline", "complaint",
             "luggage", "baggage", "concession", "hospital", "clinic", "transit", "chalo",
-            "गाड़ी", "किराया", "समय", "सारणी", "अस्पताल"
+            "गाड़ी", "किराया", "समय", "सारणी", "अस्पताल", "माणूस", "माणसाशी", "ऑपरेटर", "operator", "human",
+            "tikit", "bhade", "bhad", "paise", "kiraya", "savlat", "choot",
+            "haravla", "haravali", "haravli", "haravle", "visarla", "visarli", "visarlo",
+            "rahili", "rahila", "rahile", "kho", "gaya", "gayi",
+            "kadhi", "kuthe", "kahan", "kitna", "kiti", "kasa", "kadhaycha",
+            "chalte", "chalel", "madhe", "varun", "pasun", "paryant",
+            "takrar", "shikayat", "thamba", "gadi", "marg", "vel", "velapatrak",
+            "jaycha", "jayche", "jana", "jaana"
         }
         if any(tok in transit_core_keywords for tok in words):
             return True
@@ -467,15 +1112,39 @@ class ContextEngine:
             if any(t in norm for t in journey_followup_terms):
                 return True
 
-        # Follow-up questions when bus pass / fare discussion is active
-        if ctx and (ctx.last_intent == "fare" or (ctx.last_intent and "pass" in ctx.last_intent)):
+        # Follow-up questions when policy / bus pass / fare discussion is active
+        if ctx and (ctx.active_policy_category or ctx.last_intent == "fare" or (ctx.last_intent and "pass" in ctx.last_intent)):
+            lost_belonging_terms = (
+                "मोबाईल", "मोबाइल", "फोन", "बॅग", "पिशवी", "पर्स", "पाकीट", "पाकिट",
+                "सामान", "लगेज", "वस्तू", "वस्तु", "mobile", "phone", "bag", "wallet", "purse", "luggage"
+            )
+            has_pass_word = any(pw in norm for pw in ("पास", "pass", "कार्ड", "card", "डुप्लिकेट", "duplicate", "रिन्यू", "renew"))
+            if any(bt in norm for bt in lost_belonging_terms) and not has_pass_word:
+                return True  # Still transit-relevant (lost property on bus), handled by helpline/lost-and-found rather than pass renewal
             pass_followup_terms = [
                 "अप्लाय", "अर्ज", "कसं", "कसे", "कसा", "कशी", "कुठे", "मिळेल", "form", "फॉर्म", "apply", "how", "documents", "कागदपत्रे",
                 "कुठून", "काढू", "काढायचा", "काढायची", "काढायचं", "घेऊ", "घ्यायचा", "मिळतो", "केंद्रावर", "काउंटर", "बसमध्ये", "कंडक्टर",
-                "सांगितलं", "ऐकलं", "सांग", "दे", "माहिती", "info", "details"
+                "सांगितलं", "ऐकलं", "सांग", "दे", "माहिती", "info", "details",
+                "किती", "पैसे", "खर्च", "दर", "किंमत", "लागतील", "पडेल", "शुल्क", "चार्ज",
+                "मुदत", "रिन्यू", "कालावधी", "validity", "valid", "कधीपर्यंत", "संपल्यावर", "हरवला", "डुप्लिकेट",
+                "cost", "price", "rate", "rates", "fee", "how much", "charges", "renew", "lost"
             ]
             if any(t in norm for t in pass_followup_terms):
                 return True
+
+            # If HybridPolicyEngine matches this turn using active context, it is transit relevant
+            try:
+                from backend.app.services.hybrid_policy_engine import hybrid_policy_engine
+                pol_match = hybrid_policy_engine.match(
+                    text,
+                    active_domain_entities=ctx.active_domain_entities,
+                    active_category=ctx.active_policy_category,
+                    context=ctx
+                )
+                if pol_match.matched:
+                    return True
+            except Exception:
+                pass
 
         return False
 
@@ -523,9 +1192,15 @@ class ContextEngine:
                 r'speak\s+(?:in\s+)?hindi'
             ]):
                 return "language_switch_hi"
-            if any(re.search(p, norm, re.IGNORECASE) for p in [
-                r'(?:इंग्लिश|इंग्रजी)\s*(?:मध्ये|त)?\s*(?:बोल|बोला|सांगा|दे|द्या|सांग)?',
-                r'(?:talk|speak|give|tell)\s+(?:in\s+)?english',
+            has_transit_content = any(w in norm for w in [
+                "थांब्या", "थांबा", "स्टॉप", "जायचं", "जायचे", "जाना", "बस", "गाडी", "रूट", "मार्ग",
+                "तिकीट", "तिकिट", "भाडे", "भाडं", "किराया", "पास", "english school", "stop", "station",
+                "route", "bus", "fare", "ticket", "timings", "timing", "tikit", "bhade", "haravla",
+                "haravali", "rahili", "kho gaya", "cbs", "dwarka", "nashik road", "nimani", "panchavati"
+            ])
+            if not has_transit_content and any(re.search(p, norm, re.IGNORECASE) for p in [
+                r'(?:इंग्लिश|इंग्रजी)\s*(?:मध्ये|त)\s*(?:बोल|बोला|बोलू|सांगा|दे|द्या|सांग)',
+                r'(?:talk|speak|reply|give|tell)\s+(?:in\s+)?english',
                 r'can\s+you\s+speak\s+english'
             ]):
                 return "language_switch_en"
@@ -537,16 +1212,18 @@ class ContextEngine:
             ]):
                 return "language_switch_mr"
 
-            t_choice = norm.strip()
-            # Marathi
-            if any(w in t_choice for w in ["मराठी", "marathi", "१", "मराठीत", "मराठीमध्ये"]) or t_choice in ["1", "एक", "एक नंबर"]:
-                return "language_choice_mr"
-            # Hindi
-            if any(w in t_choice for w in ["हिंदी", "hindi", "हिन्दी", "२", "हिंदीत", "हिंदीमें"]) or t_choice in ["2", "दोन", "दो", "दो नंबर"]:
-                return "language_choice_hi"
-            # English
-            if any(w in t_choice for w in ["इंग्रजी", "इंग्लिश", "english", "३", "इंग्रजीत", "इंग्लिशमध्ये"]) or t_choice in ["3", "तीन", "तीन नंबर"]:
-                return "language_choice_en"
+            t_choice = re.sub(r'[,\.!\?।]+', ' ', norm).strip()
+            t_choice = re.sub(r'\s+', ' ', t_choice)
+            if not has_transit_content:
+                # Marathi
+                if t_choice in {"मराठी", "marathi", "१", "1", "एक", "एक नंबर", "मराठीत", "मराठीमध्ये"} or re.search(r'^(?:मराठी|marathi)\s*(?:मध्ये|त|बोला|please)?$', t_choice):
+                    return "language_choice_mr"
+                # Hindi
+                if t_choice in {"हिंदी", "hindi", "हिन्दी", "२", "2", "दोन", "दो", "दो नंबर", "हिंदीत", "हिंदीमें"} or re.search(r'^(?:हिंदी|हिन्दी|hindi)\s*(?:में|मे|बोला|बोलिए|please)?$', t_choice):
+                    return "language_choice_hi"
+                # English
+                if t_choice in {"इंग्रजी", "इंग्लिश", "english", "३", "3", "तीन", "तीन नंबर", "इंग्रजीत", "इंग्लिशमध्ये", "in english"} or re.search(r'^(?:इंग्रजी|इंग्लिश|english)\s*(?:मध्ये|त|बोला|please)?$', t_choice):
+                    return "language_choice_en"
 
         # 1. Termination
         if self.check_termination(norm):
@@ -614,17 +1291,44 @@ class ContextEngine:
         if any(re.search(pat, norm, re.IGNORECASE) for pat in recall_patterns):
             return "conversation_recall"
 
-        # 2B. Helpline / Lost & Found / Customer Care / Complaints
+        # 2B. Helpline / Lost & Found / Customer Care / Complaints / Permission Disputes
         helpline_patterns = [
-            r'(?:तक्रार|कम्प्लेंट|complaint)',
-            r'(?:सामान|बॅग|पर्स|फोन|पाकीट|पाकिट|वस्तू|वस्तु|मोबाइल).*?(?:विसरली|विसरलो|विसरले|विसरला|विसरलं|विसरल|हरवलं|हरवले|हरवला|राहिला|राहिली|गहाळ|सापडली|छूट\s*गया|छूट\s*गई|रह\s*गया|रह\s*गई)',
-            r'\b(?:lost\s*(?:bag|item|phone|luggage|property)|lost\s*and\s*found)\b',
+            r'(?:तक्रार|कम्प्लेंट|complaint|\btakra?r\b|\bshikayat\b)',
+            r'(?:सामान|बॅग|पिशवी|पर्स|फोन|पाकीट|पाकिट|वस्तू|वस्तु|मोबाईल|मोबाइल|लॅपटॉप|चावी).*?(?:विसरली|विसरलो|विसरले|विसरला|विसरलं|विसरल|हरवलं|हरवले|हरवली|हरवला|राहिला|राहिली|राहिलं|गहाळ|सापडली|चोरी|छूट\s*गया|छूट\s*गई|रह\s*गया|रह\s*गई)',
+            r'\b(?:saman|bag|purse|phone|mobile|wallet|pakit|chavi|laptop|vastu|paise)\b.*?\b(?:haravl[aei]|visarl[aeio]|rahil[aei]|kho\s*gay[aei]|chhoot\s*gay[aei]|chori)\b',
+            r'(?:बॅग|सामान|मोबाइल|मोबाईल|फोन|पर्स|पाकीट|\bbag\b|\bmobile\b|\bphone\b|\bwallet\b|\bpurse\b|\bsaman\b).*?\b(?:bas|bus)\s*(?:madhe|me|mein)\s*rahil[aei]?\b',
+            r'\b(?:lost\s*(?:bag|item|phone|mobile|wallet|purse|luggage|property)|lost\s*and\s*found)\b',
+            r'(?:परमिशन|परवानगी|अलाऊड)\s*(?:नाही|नसते|नसतो|नहीं)',
+            r'(?:बदलता|चेंज\s*करता|परत\s*करता)\s*(?:येत\s*नाही|नाही|नहीं)',
+            r'\b(?:not\s*allowed|no\s*permission|permission\s*nahi|badalne\s*ki\s*permission|refund\s*nahi)\b',
+            r'(?:जास्त\s*पैसे|जास्त\s*भाडे|ओव्हरचार्ज|overcharge|double\s*charge|पैसे\s*कट\s*(?:झाले|झाला|हो\s*गए)|पैसे\s*वाया|टिकट\s*नहीं\s*मिला|तिकीट\s*(?:मिळाले|आले)\s*नाही|खूप\s*उशीर\s*झाला|उशीर\s*झाला|बस\s*बंद\s*पाडली)',
             r'(?:कस्टमर\s*केअर|हेल्पलाइन|helpline|customer\s*care|control\s*room|कंट्रोल\s*रूम)',
             r'(?:फोन\s*नंबर|संपर्क\s*क्रमांक|contact\s*number)',
             r'\b1800\s*233\s*0088\b'
         ]
         if any(re.search(pat, norm, re.IGNORECASE) for pat in helpline_patterns):
             return "helpline_complaint"
+
+        # 2B-1. Pending Complaint Bus-Number Follow-up (e.g., after "कृपया बस क्रमांक सांगा." -> "201." or "बस क्रमांक 201")
+        if getattr(ctx, "pending_complaint_bus", False):
+            cand_bus = self._extract_route_number(text)
+            has_other_transit_intent = any(w in norm for w in [
+                "कधी", "किती", "कोठे", "कुठे", "वेळ", "टाइम", "थांबे", "स्टॉप", "भाडे", "भाडं", "तिकीट", "तिकिट",
+                "पास", "रूट सांगा", "मार्ग सांगा", "timing", "time", "timetable", "fare", "ticket", "pass",
+                "stops", "kab", "kahan", "kitna", "kiraya", "kadhi", "tikit", "bhade", "route info", "jato", "jate"
+            ])
+            if cand_bus and not has_other_transit_intent and not self._extract_origin_destination(text):
+                ctx.metadata["complaint_bus_candidate"] = cand_bus
+                return "helpline_complaint"
+
+        # 2B-1. Human Operator Escalation Intent
+        operator_patterns = [
+            r'(?:माणूस|माणसाशी|माणसाला|ऑपरेटर|ऑपरेटरशी)',
+            r'\b(?:human\s*(?:operator|agent|executive|representative|support)|connect\s*(?:me\s*)?to\s*(?:a\s*)?human|speak\s*to\s*(?:a\s*)?human)\b',
+            r'\b(?:operator|live\s*agent|customer\s*care\s*executive)\b'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in operator_patterns):
+            return "human_escalation"
 
         # 2C. Digital Payment Modes & UPI (PhonePe, GPay, Chalo Card)
         payment_patterns = [
@@ -702,10 +1406,14 @@ class ContextEngine:
             r'speak\s+(?:in\s+)?hindi'
         ]):
             return "language_switch_hi"
-        if any(re.search(p, norm, re.IGNORECASE) for p in [
-            r'(?:इंग्लिश|इंग्रजी)\s*(?:मध्ये|त)?\s*(?:बोल|बोला|सांगा|दे|द्या|सांग)?',
-            r'(?:talk|speak|give|tell)\s+(?:in\s+)?english',
-            r'\b(?:in\s+)?english\b'
+        has_transit_stop_ctx = any(w in norm for w in [
+            "थांब्या", "थांबा", "स्टॉप", "जायचं", "जायचे", "जाना", "बस", "गाडी", "रूट", "मार्ग",
+            "तिकीट", "भाडे", "english school", "stop", "station", "route", "bus", "ticket", "fare"
+        ])
+        if not has_transit_stop_ctx and any(re.search(p, norm, re.IGNORECASE) for p in [
+            r'(?:इंग्लिश|इंग्रजी)\s*(?:मध्ये|त)\s*(?:बोल|बोला|बोलू|सांगा|दे|द्या|सांग)',
+            r'(?:talk|speak|reply|give|tell)\s+(?:in\s+)?english',
+            r'can\s+you\s+speak\s+english'
         ]):
             return "language_switch_en"
         if any(re.search(p, norm, re.IGNORECASE) for p in [
@@ -806,7 +1514,10 @@ class ContextEngine:
         # are never hijacked as destination route searches
         is_genuine_pass = self.is_genuine_bus_pass_query(norm)
         tokens = set(re.findall(r'[a-zA-Z0-9\u0900-\u097F]+', norm))
-        has_fare_token = any(tok in tokens for tok in ["भाडं", "भाडे", "तिकीट", "तिकिट", "किराया", "टिकट", "fare", "ticket", "cost", "price", "सवलत", "सवलती", "मुलाचे", "मुलांचे", "बालक"])
+        has_fare_token = any(tok in tokens for tok in [
+            "भाडं", "भाडे", "तिकीट", "तिकिट", "किराया", "टिकट", "fare", "ticket", "cost", "price",
+            "सवलत", "सवलती", "मुलाचे", "मुलांचे", "बालक", "tikit", "bhade", "bhad", "kiraya", "savlat", "choot"
+        ])
         has_pass_app = any(w in norm for w in [
             "अप्लाय", "कसं अप्लाय", "कसे अप्लाय", "कसा काढायचा", "कशी काढायची", "apply", "how to apply", "application", "अर्ज",
             "कुठून", "कुठे", "काढू", "कसा काढू", "कुठून काढू", "कुठे मिळेल", "कुठून मिळतो", "कुठे काढायचा", "कंडक्टर", "काउंटर"
@@ -853,6 +1564,17 @@ class ContextEngine:
         # 10. Greetings
         if any(re.search(rf'(?:^|\s){re.escape(w)}(?:[\s\?\.!,]|$)', norm, re.IGNORECASE) for w in ["hello", "hi", "namaste", "नमस्कार", "नमस्ते", "हॅलो", "हेलो", "का हाल", "प्रणाम", "सुप्रभात"]):
             return "greeting"
+
+        # 10B. Explicit Out-of-Domain Non-Transit Inquiries (Polite Scope Boundary)
+        ood_patterns = [
+            r'(?:पिझ्झा|pizza|बर्गर|burger|जेवण|order\s*food)',
+            r'(?:क्रिकेट|मॅच|cricket|match|स्कोअर|score)',
+            r'(?:पाऊस\s*(?:पडेल|आहे\s*का|कधी|होईल)|हवामान|weather|rain|तापमान|temperature)',
+            r'(?:चित्रपट|सिनेमा|movie|cinema|गाणे|song|गाणी)',
+            r'(?:राजकारण|निवडणूक|politics|election)'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in ood_patterns):
+            return "out_of_domain"
 
         # 11. Check transit relevance / ambient noise filtering (Eliminates off-domain background noise)
         if not self.is_transit_relevant(norm, ctx=ctx):
@@ -1193,12 +1915,25 @@ class ContextEngine:
         """
         Processes a conversation turn deterministically using structured session context.
         Updates ctx.last_response_text for telephony repeat / clarification requests.
+        Ensures thread-safe and distributed concurrency safety via session_lock.
         """
-        res = self._process_turn_internal(session_id, user_text, language=language)
-        ctx = self.get_context(session_id)
-        if ctx and res.get("intent") != "repeat" and res.get("response_text"):
-            ctx.last_response_text = res["response_text"]
-        return res
+        with self.session_lock(session_id):
+            norm_q = re.sub(r'[\u0964\u0965\.,!\?]+', ' ', (user_text or "").strip().lower())
+            norm_q = re.sub(r'\s+', ' ', norm_q).strip()
+            res = self._process_turn_internal(session_id, user_text, language=language)
+            ctx = self.get_context(session_id)
+            if ctx:
+                if res.get("intent") != "repeat" and res.get("response_text"):
+                    ctx.last_response_text = res["response_text"]
+                if norm_q and res.get("intent") not in ("ambient_noise", "repeat") and res.get("response_text"):
+                    ctx.recent_turns.append({
+                        "norm_q": norm_q,
+                        "intent": str(res.get("intent") or "general"),
+                        "response_text": str(res.get("response_text") or ""),
+                    })
+                    ctx.recent_turns = ctx.recent_turns[-6:]
+                self.save_context(ctx)
+            return res
 
     def _process_turn_internal(
         self,
@@ -1262,6 +1997,23 @@ class ContextEngine:
                 chat_text="",
                 ignore_playback=True,
                 lang=lang
+            )
+
+        # -------------------------------------------------------------
+        # 0B. Out-of-Domain Non-Transit Intent
+        # -------------------------------------------------------------
+        if intent == "out_of_domain":
+            msg = {
+                "mr-IN": "मी सिटीलिंक नाशिक बस सेवेचा सहाय्यक आहे. मी फक्त नाशिक शहरातील बस मार्ग, वेळापत्रक आणि तिकिटांबद्दल मदत करू शकतो.",
+                "hi-IN": "मैं सिटीलिंक नाशिक बस सेवा का सहायक हूँ। मैं केवल नाशिक शहर के बस मार्ग, समय-सारणी और टिकटों के बारे में सहायता कर सकता हूँ।",
+                "en-IN": "I am the CityLinc Nashik bus assistant. I can only assist with Nashik city bus routes, schedules, and fares."
+            }.get(lang, "I am the CityLinc Nashik bus assistant. I can only assist with Nashik city bus routes, schedules, and fares.")
+            return self._response(
+                msg,
+                "out_of_domain",
+                lang=lang,
+                handled_deterministically=True,
+                speech_text=msg
             )
 
         # -------------------------------------------------------------
@@ -1477,16 +2229,111 @@ class ContextEngine:
 
             return self._response(msg, "conversation_recall", speech_text=msg, lang=lang)
 
+        # Clear pending complaint bus flag once user transitions away from complaint follow-up
+        if intent != "helpline_complaint":
+            ctx.pending_complaint_bus = False
+
+        # General consecutive repeated-query loop breaker (skip explicit repeat, greetings, termination, complaint bus follow-up)
+        norm_rep_q = re.sub(r'[\u0964\u0965\.,!\?]+', ' ', (user_text or "").strip().lower())
+        norm_rep_q = re.sub(r'\s+', ' ', norm_rep_q).strip()
+        if (
+            norm_rep_q
+            and len(norm_rep_q) >= 4
+            and ctx.recent_turns
+            and ctx.recent_turns[-1].get("norm_q") == norm_rep_q
+            and not ctx.metadata.get("complaint_bus_candidate")
+            and intent not in ("repeat", "greeting", "thanks", "acknowledgment", "negation", "termination", "ambient_noise", "out_of_domain", "conversation_recall", "language_choice_mr", "language_choice_hi", "language_choice_en", "language_switch_mr", "language_switch_hi", "language_switch_en")
+        ):
+            orig_d = ctx.origin_display or ctx.origin
+            dest_d = ctx.destination_display or ctx.destination
+            rnos_d = ctx.last_direct_routes or ([ctx.selected_rno] if ctx.selected_rno else [])
+            if orig_d and not dest_d:
+                loop_msg = {
+                    "mr-IN": f"तुमचा सध्याचा थांबा {orig_d} नोंदवला आहे. कृपया पुढची माहिती देण्यासाठी तुम्ही कुठे जाऊ इच्छिता ते सांगा.",
+                    "hi-IN": f"आपका स्टॉप {orig_d} दर्ज है। आगे की जानकारी के लिए कृपया बताएं आपको कहाँ जाना है?",
+                    "en-IN": f"I have noted your location as {orig_d}. Please tell me your destination so I can find the right bus.",
+                }.get(lang, f"Noted {orig_d}. Where would you like to travel?")
+            elif orig_d and dest_d and rnos_d:
+                r_list = ", ".join(str(r) for r in rnos_d[:3])
+                loop_msg = {
+                    "mr-IN": f"{orig_d} ते {dest_d} साठी बस क्रमांक {r_list} उपलब्ध आहे. तुम्हाला याचे वेळापत्रक, थांबे किंवा तिकीट दर हवा आहे का, की दुसऱ्या मार्गाची माहिती हवी आहे?",
+                    "hi-IN": f"{orig_d} से {dest_d} के लिए बस नंबर {r_list} उपलब्ध है। क्या आपको इसका समय, स्टॉप या किराया जानना है, या किसी अन्य रूट की जानकारी चाहिए?",
+                    "en-IN": f"For {orig_d} to {dest_d}, bus {r_list} is available. Would you like its timetable, stops, or fare, or another route?",
+                }.get(lang, f"Bus {r_list} runs from {orig_d} to {dest_d}.")
+            elif ctx.selected_rno:
+                loop_msg = {
+                    "mr-IN": f"बस क्रमांक {ctx.selected_rno} बद्दल आपल्याला वेळापत्रक, सर्व थांबे, तिकीट दर किंवा इतर मार्गाची माहिती हवी आहे का?",
+                    "hi-IN": f"बस नंबर {ctx.selected_rno} के बारे में क्या आपको समय, स्टॉप, किराया या किसी अन्य रूट की जानकारी चाहिए?",
+                    "en-IN": f"Regarding bus {ctx.selected_rno}, would you like its timetable, stops, fare, or a different bus route?",
+                }.get(lang, f"Would you like timetable, stops, or fare for bus {ctx.selected_rno}?")
+            else:
+                loop_msg = {
+                    "mr-IN": "आपला प्रश्न मला समजला आहे. कृपया थोड्या वेगळ्या शब्दांत विचाराल का किंवा बस क्रमांक, थांबा किंवा ठिकाणाचे नाव सांगाल का?",
+                    "hi-IN": "मुझे आपका प्रश्न मिल गया है। कृपया थोड़ा अलग शब्दों में बताएं या बस नंबर, स्टॉप या जगह का नाम बताएं।",
+                    "en-IN": "I heard your question. Could you rephrase slightly or share the specific bus number, stop, or destination?",
+                }.get(lang, "Could you rephrase or share the specific bus number or stop name?")
+            if loop_msg != ctx.recent_turns[-1].get("response_text"):
+                return self._response(loop_msg, intent, lang=lang, speech_text=loop_msg)
+
         # -------------------------------------------------------------
         # 2E. Helpline, Lost & Found, and Complaints Intent
         # -------------------------------------------------------------
         if intent == "helpline_complaint":
+            cand_bus = ctx.metadata.pop("complaint_bus_candidate", None)
+            if cand_bus:
+                ctx.pending_complaint_bus = False
+                ctx.metadata["complaint_bus_followup"] = cand_bus
+                msg = {
+                    "mr-IN": f"धन्यवाद! मी तुमच्या तक्रारीत बस क्रमांक {cand_bus} नोंदवला आहे. याबाबत नियंत्रण कक्ष आवश्यक ती कारवाई करेल. आपल्याला आणखी काही मदत हवी आहे का?",
+                    "hi-IN": f"धन्यवाद! मैंने आपकी शिकायत में बस नंबर {cand_bus} दर्ज कर लिया है। कंट्रोल रूम इस पर आवश्यक कार्रवाई करेगा। क्या आपको कोई और सहायता चाहिए?",
+                    "en-IN": f"Thank you! I have added bus number {cand_bus} to your complaint. Our control room will take necessary action. Do you need any further help?",
+                }.get(lang, f"Added bus number {cand_bus} to your complaint.")
+                return self._response(msg, "helpline_complaint", lang=lang, speech_text=msg, chat_text=msg)
+
             msg = {
-                "mr-IN": "बसमध्ये सामान विसरल्यास, तक्रारीसाठी किंवा चौकशीसाठी सिटीलिंक टोल-फ्री हेल्पलाइन १८०० २३३ ००८८ (1800 233 0088) किंवा ०२५३-२५७८५०० (0253-2578500) वर संपर्क साधावा. तसेच जुने सीबीएस (मेळा बसस्थानक) किंवा निमाणी येथील सिटीलिंक नियंत्रण कक्षात (Control Room) थेट जाऊन बस क्रमांक व वेळ सांगून नोंद करता येते.",
-                "hi-IN": "बस में सामान छूटने या शिकायत दर्ज करने के लिए सिटीलिंक टोल-फ्री हेल्पलाइन 1800 233 0088 या 0253-2578500 पर संपर्क करें। आप पुराने सीबीएस या निमाणी स्थित सिटीलिंक कंट्रोल रूम में भी सीधे जाकर बस नंबर व समय बताकर रिपोर्ट कर सकते हैं।",
-                "en-IN": "For lost baggage, complaints, or inquiries, please call CityLinc toll-free helpline 1800 233 0088 or 0253-2578500. You may also visit the CityLinc Control Room at Old CBS (Mela Stand) or Nimani with your route number and departure time."
+                "mr-IN": "बसमध्ये सामान विसरल्यास किंवा तक्रारीसाठी सिटीलिंक हेल्पलाइन 1800 233 0088 किंवा 0253-2578500 वर कॉल करा, किंवा जुने सीबीएस व निमाणी नियंत्रण कक्षात संपर्क साधा.",
+                "hi-IN": "बस में सामान छूटने या शिकायत के लिए सिटीलिंक हेल्पलाइन 1800 233 0088 या 0253-2578500 पर कॉल करें, या पुराने सीबीएस और निमाणी कंट्रोल रूम में संपर्क करें।",
+                "en-IN": "For lost items or complaints, call CityLinc helpline 1800 233 0088 or 0253-2578500, or contact the Control Room at Old CBS or Nimani."
             }.get(lang, "CityLinc Helpline: 1800 233 0088 or 0253-2578500. Control Room at Old CBS and Nimani.")
-            return self._response(msg, "helpline_complaint", lang=lang)
+
+            q_lower = (user_text or "").lower()
+            is_pure_number_lookup = any(nw in q_lower for nw in ("नंबर", "क्रमांक", "contact number", "helpline number")) and not any(
+                lw in q_lower for lw in ("हरवल", "विसर", "गहाळ", "तक्रार", "कम्प्लेंट", "lost", "complaint", "haravla", "haravali", "visarla", "rahili", "kho", "takrar", "shikayat")
+            )
+            if is_pure_number_lookup:
+                ctx.pending_complaint_bus = False
+                short_spoken = {
+                    "mr-IN": "सिटीलिंक हेल्पलाइन नंबर 1800 233 0088 आहे.",
+                    "hi-IN": "सिटीलिंक हेल्पलाइन नंबर 1800 233 0088 है।",
+                    "en-IN": "The CityLinc helpline number is 1800 233 0088.",
+                }.get(lang, msg)
+            else:
+                has_explicit_bus = bool(self._extract_route_number(user_text))
+                ctx.pending_complaint_bus = not has_explicit_bus
+                short_spoken = {
+                    "mr-IN": "काळजी करू नका, मदतीसाठी जुने सीबीएस किंवा निमाणी नियंत्रण कक्षात संपर्क साधा.",
+                    "hi-IN": "चिंता न करें, सहायता के लिए पुराने सीबीएस या निमाणी कंट्रोल रूम में संपर्क करें।",
+                    "en-IN": "Don't worry, please contact the Control Room at Old CBS or Nimani for help.",
+                }.get(lang, msg)
+
+            return self._response(msg, "helpline_complaint", lang=lang, speech_text=short_spoken, chat_text=msg)
+
+        # -------------------------------------------------------------
+        # 2E-1. Human Operator Escalation Intent
+        # -------------------------------------------------------------
+        if intent == "human_escalation":
+            msg = {
+                "mr-IN": "मी तुम्हाला सिटीलिंकच्या मानवी ऑपरेटरकडे हस्तांतरित करत आहे. कृपया काही क्षण थांबा किंवा थेट ०२५३-२५७८५०० वर संपर्क साधा.",
+                "hi-IN": "मैं आपको सिटीलिंक के मानव ऑपरेटर से कनेक्ट कर रहा हूँ। कृपया कुछ क्षण प्रतीक्षा करें या सीधे 0253-2578500 पर संपर्क करें।",
+                "en-IN": "Transferring your call to a CityLinc human operator. Please hold or call 0253-2578500 directly."
+            }.get(lang, "Connecting you to a human operator. Please hold.")
+            return self._response(
+                msg,
+                "human_escalation",
+                lang=lang,
+                handled_deterministically=True,
+                speech_text=msg
+            )
 
         # -------------------------------------------------------------
         # 2F. Digital Payment Modes & UPI Intent
@@ -1646,14 +2493,15 @@ class ContextEngine:
             # Check if user explicitly stated physical standing/waiting (fresh starting location declaration)
             has_standing_verb = any(m in user_text.lower() for m in ["उभा", "उभी", "उभे", "थांबलो", "थांबले", "थांबला", "खड़ा", "खड़े", "standing", "waiting"])
 
-            # If user had a destination pending, or updated origin mid-route (without physical standing declaration)
-            if not has_standing_verb and ctx.destination and ctx.destination.lower() != ctx.origin.lower():
+            # If user had a destination pending (e.g. said destination first, then declared standing origin)
+            if ctx.destination and ctx.destination.lower() != ctx.origin.lower() and (not ctx.route_search_completed or not has_standing_verb):
                 return self._handle_route_search(ctx, ctx.origin, ctx.destination, lang=lang, user_text=user_text)
 
-            # Otherwise, user physically declared a new standing location: reset prior destination
-            ctx.destination = None
-            ctx.destination_display = None
-            ctx.route_search_completed = False
+            # Otherwise, after a completed route search, physical standing location starts a fresh query
+            if has_standing_verb and ctx.route_search_completed:
+                ctx.destination = None
+                ctx.destination_display = None
+                ctx.route_search_completed = False
 
             disp_loc = (resolved.display_name_hi if (lang.startswith("hi") and getattr(resolved, "display_name_hi", None)) else (resolved.display_name_mr if (lang.startswith("mr") or lang.startswith("hi")) and resolved.display_name_mr else resolved.display_name)) or loc_raw or ctx.current_location_display
             clean_disp_loc = re.sub(r'\s*\([^)]*\)', '', disp_loc).strip() or disp_loc
@@ -1770,15 +2618,38 @@ class ContextEngine:
         # -------------------------------------------------------------
         # 3C. In-Memory Hybrid Policy Retrieval Check (< 1ms zero-latency)
         # Matches: passes, payments, luggage, helpline, operating hours, concessions, CBS distinction
+        # Supports multi-turn active domain entity and category inheritance
         # -------------------------------------------------------------
         from backend.app.services.hybrid_policy_engine import hybrid_policy_engine
-        policy_res = hybrid_policy_engine.match(user_text, language=lang)
+        policy_res = hybrid_policy_engine.match(
+            user_text,
+            language=lang,
+            active_domain_entities=ctx.active_domain_entities,
+            active_category=ctx.active_policy_category,
+            context=ctx
+        )
         if policy_res.matched and policy_res.handled_deterministically and policy_res.answer_text:
             parsed_od = self._extract_origin_destination(user_text)
-            if not parsed_od:
+            has_pass = self.is_genuine_bus_pass_query(user_text)
+            if (ctx.origin and ctx.destination) and not has_pass and policy_res.category in ("pass_pricing", "pass_issuance", "pass_lifecycle"):
+                # Active origin-destination journey exists and user did not inquire about bus pass;
+                # do not let pass policy clobber point-to-point journey fare computation.
+                pass
+            elif not parsed_od:
                 logger.info(f"[ContextEngine] Policy Hybrid Engine Matched: {policy_res.policy_id} (conf={policy_res.confidence})")
-                mapped_intent = "fare" if policy_res.category in ("pass_issuance", "pass_pricing") else (policy_res.intent or "fare")
-                ctx.last_intent = "fare" if policy_res.category in ("pass_issuance", "pass_pricing") else mapped_intent
+                ctx.active_policy_category = policy_res.category
+                ents = [policy_res.category, policy_res.intent or ""]
+                pid_l = (policy_res.policy_id or "").lower()
+                int_l = (policy_res.intent or "").lower()
+                if "day" in int_l or "day" in pid_l:
+                    ents.extend(["day_pass", "1_day"])
+                elif "student" in int_l or "student" in pid_l:
+                    ents.extend(["student", "student_pass"])
+                elif "monthly" in int_l or "monthly" in pid_l:
+                    ents.extend(["monthly", "monthly_pass"])
+                ctx.active_domain_entities = ents
+                mapped_intent = "fare" if policy_res.category in ("pass_issuance", "pass_pricing", "pass_lifecycle") else (policy_res.intent or "fare")
+                ctx.last_intent = mapped_intent
                 ctx.last_response_text = policy_res.answer_text
                 return self._response(
                     policy_res.answer_text,
@@ -2156,10 +3027,11 @@ class ContextEngine:
         # Contextual bare stop slot-filling when waiting for origin or destination
         resolved_bare = route_engine.resolve_place(user_text)
         if resolved_bare.matched_station_ids:
+            bare_clean = resolved_bare.canonical_name.title()
             if ctx.destination and not ctx.origin:
-                return self._handle_route_search(ctx, user_text, ctx.destination, lang=lang, user_text=user_text)
+                return self._handle_route_search(ctx, bare_clean, ctx.destination, lang=lang, user_text=user_text)
             elif ctx.origin and not ctx.destination:
-                return self._handle_route_search(ctx, ctx.origin, user_text, lang=lang, user_text=user_text)
+                return self._handle_route_search(ctx, ctx.origin, bare_clean, lang=lang, user_text=user_text)
             elif not ctx.origin and not ctx.destination:
                 # If query indicates destination direction (e.g. 'त्र्यंबकला', 'to Trimbak', 'मला त्र्यंबक')
                 is_dest_direction = (
@@ -2543,7 +3415,7 @@ class ContextEngine:
         if not m:
             m = re.search(r'(?:^|\s)([0-9]{1,4}[a-zA-Z]?)\s*(?:ची\s+बस|ची|नंबर|नंबरची|number)', norm, re.IGNORECASE)
         if not m:
-            m = re.match(r'^\s*([0-9]{1,4}[a-zA-Z]?)\s*$', norm)
+            m = re.match(r'^\s*(?:bus\s*)?([0-9]{1,4}[a-zA-Z]?)\s*[\.\!।,]*\s*$', norm, re.IGNORECASE)
         if m:
             cand = m.group(1).upper()
             if cand in knowledge_service.known_rnos or cand.isdigit():
@@ -2961,9 +3833,9 @@ class ContextEngine:
             if dest.lower() not in invalid_dest_particles and len(dest) >= 2 and len(orig) >= 2:
                 return orig, dest
 
-        # Pattern 3: Marathi: "[Orig] वरून / पासून / तून / हून / कडून (ते/to/टू) [Dest] (ला / कडे / पर्यंत / स) (trailing query/verb)"
+        # Pattern 3: Marathi & Roman Marathi: "[Orig] वरून / पासून / तून / हून / कडून / pasun / varun (ते/to/टू) [Dest] (ला / कडे / पर्यंत / स / paryant) (trailing query/verb)"
         m_mr = re.search(
-            r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:वरून|वरनं|वरन|पा(?:सू|सु)न|तून|हून|कडून)\s+(?:ते\s+|to\s+|टू\s+)?([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|\bस\b)?(?:\s+(?:जाण्यासाठी|जायचे|जायचं|जायचेय|जायचंय|जावे|जाणार|जाणारी|जाणाऱ्या|जाणाऱ्या\s+बसमध्ये|साठी|जा|पाहिजे|निघा|पोहोच|कसे|कोणती|कोणत्या|कोणता|बस|गाडी|उपलब्ध|आहे|जाते|का|\?|\.|$).*)?$',
+            r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s*(?:वरून|वरनं|वरन|पा(?:सू|सु)न|तून|हून|कडून|\bpasun\b|\bpaasun\b|\bvarun\b|\bvaroon\b|\bkadun\b)\s+(?:ते\s+|to\s+|टू\s+|\bte\s+)?([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|\bस\b|\bparyant\b|\bla\b|\bkade\b)?(?:\s+(?:जाण्यासाठी|जायचे|जायचं|जायचेय|जायचंय|जावे|जाणार|जाणारी|जाणाऱ्या|जाणाऱ्या\s+बसमध्ये|साठी|जा|पाहिजे|निघा|पोहोच|कसे|कोणती|कोणत्या|कोणता|बस|गाडी|उपलब्ध|आहे|जाते|का|bus|kadhi|kiti|kasa|timing|fare|tikit|bhade|ahe|aahe|hai|\?|\.|$).*)?$',
             norm,
             re.IGNORECASE
         )
@@ -2979,9 +3851,9 @@ class ContextEngine:
             ):
                 return orig, dest
 
-        # Pattern 4: Marathi/Hindi: "[Orig] ते/to/टू [Dest]"
+        # Pattern 4: Marathi/Hindi/Roman: "[Orig] ते/to/टू/te [Dest]"
         m_te = re.search(
-            r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s+(?:ते|to|टू)\s+([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|\bस\b)?(?:\s+(?:जाण्यासाठी|जायचे|जायचं|जायचेय|जायचंय|जावे|जाणार|जाणारी|जाणाऱ्या|जाणाऱ्या\s+बसमध्ये|साठी|पाहिजे|बस|गाडी|उपलब्ध|आहे|जाते|direct|available|hai|kya|\?|\.|$).*)?$',
+            r'([a-zA-Z0-9\u0900-\u097F\s]+?)\s+(?:ते|to|टू|\bte\b)\s+([a-zA-Z0-9\u0900-\u097F\s]+?)(?:ला|कडे|पर्यंत|\bस\b|\bparyant\b|\bla\b|\bkade\b)?(?:\s+(?:जाण्यासाठी|जायचे|जायचं|जायचेय|जायचंय|जावे|जाणार|जाणारी|जाणाऱ्या|जाणाऱ्या\s+बसमध्ये|साठी|पाहिजे|बस|गाडी|उपलब्ध|आहे|जाते|direct|available|hai|kya|bus|kadhi|kiti|tikit|bhade|fare|timing|time|ahe|aahe|\?|\.|$).*)?$',
             norm,
             re.IGNORECASE
         )

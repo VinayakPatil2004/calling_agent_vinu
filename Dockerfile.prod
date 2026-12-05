@@ -1,0 +1,46 @@
+# CityLinc Calling Agent — Production Multi-Stage Image (Frontend SPA + 4-Worker Backend)
+
+# Stage 1: Build React Admin Console SPA -> /build_src/backend/app/static/admin
+FROM node:20-alpine AS frontend-builder
+
+WORKDIR /build_src/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY frontend/ ./
+RUN npm run build
+
+
+# Stage 2: Production Python Runtime
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UVICORN_WORKERS=4
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    gcc \
+    ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-base.txt requirements-webrtc.txt requirements-redis.txt requirements-audio-fallbacks.txt requirements-prod.txt /app/
+RUN pip install --no-cache-dir -r requirements-prod.txt
+
+COPY . /app
+COPY --from=frontend-builder /build_src/backend/app/static/admin /app/backend/app/static/admin
+
+RUN mkdir -p /app/data/tts_cache /app/logs /app/backend/app/static/audio_cache \
+    && useradd -m -u 1000 appuser \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8000/health || exit 1
+
+CMD ["sh", "-c", "python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-4} --proxy-headers"]

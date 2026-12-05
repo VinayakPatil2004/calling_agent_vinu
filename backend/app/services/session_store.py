@@ -55,6 +55,17 @@ class UnifiedSession:
         self.selected_rno: Optional[str] = None
         self.extra_state: Dict[str, Any] = {}
 
+    @property
+    def metadata(self) -> Dict[str, Any]:
+        """Backward-compatible metadata alias for extra_state."""
+        if not hasattr(self, "extra_state") or self.extra_state is None:
+            self.extra_state = {}
+        return self.extra_state
+
+    @metadata.setter
+    def metadata(self, val: Dict[str, Any]) -> None:
+        self.extra_state = val if val is not None else {}
+
     def add_user_message(self, text: str, language: Optional[str] = None) -> int:
         """Adds user message, updates language, and increments turn."""
         self.current_turn_id += 1
@@ -393,15 +404,142 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
             conn.close()
 
 
+class RedisSessionStore(SessionStoreInterface):
+    """
+    Multi-worker safe Redis session store.
+    Shares UnifiedSession instances across multiple Uvicorn worker processes.
+    Hardened with bounded ConnectionPool and health check probing.
+    """
+
+    def __init__(self, redis_url: Optional[str] = None, ttl_seconds: Optional[int] = None, max_connections: int = 50):
+        self.redis_url = redis_url or settings.REDIS_URL or "redis://127.0.0.1:6379/0"
+        self.ttl = int(ttl_seconds or settings.SESSION_TTL_SECONDS)
+        self.max_connections = max_connections
+        import redis
+        self.pool = redis.ConnectionPool.from_url(
+            self.redis_url,
+            max_connections=self.max_connections,
+            socket_timeout=2.0,
+            socket_connect_timeout=2.0,
+            retry_on_timeout=True,
+            health_check_interval=30,
+            decode_responses=True
+        )
+        self.client = redis.Redis(connection_pool=self.pool)
+        self.prefix = "citylinc:unified_session:"
+        self.is_degraded: bool = False
+        self.last_error: Optional[str] = None
+        self._local_fallback: Dict[str, UnifiedSession] = {}
+
+    def _redis_key(self, session_id: str) -> str:
+        return f"{self.prefix}{session_id}"
+
+    def get(self, session_id: str) -> Optional[UnifiedSession]:
+        try:
+            raw = self.client.get(self._redis_key(session_id))
+            if not raw:
+                return self._local_fallback.get(session_id)
+            data = json.loads(raw)
+            session = UnifiedSession.from_dict(data)
+            session.last_active = time.time()
+            try:
+                self.client.expire(self._redis_key(session_id), self.ttl)
+            except Exception:
+                pass
+            return session
+        except Exception as e:
+            logger.error(f"[RedisSessionStore] Error fetching session {session_id}: {e}")
+            self.is_degraded = True
+            self.last_error = str(e)
+            return self._local_fallback.get(session_id)
+
+    def save(self, session: UnifiedSession) -> None:
+        try:
+            data_json = json.dumps(session.to_dict())
+            self.client.setex(self._redis_key(session.session_id), self.ttl, data_json)
+            self.is_degraded = False
+        except Exception as e:
+            logger.error(f"[RedisSessionStore] Error saving session {session.session_id}: {e}")
+            self.is_degraded = True
+            self.last_error = str(e)
+            self._local_fallback[session.session_id] = session
+
+    def delete(self, session_id: str) -> bool:
+        self._local_fallback.pop(session_id, None)
+        try:
+            res = self.client.delete(self._redis_key(session_id))
+            return bool(res > 0)
+        except Exception as e:
+            logger.error(f"[RedisSessionStore] Error deleting session {session_id}: {e}")
+            return False
+
+    def cleanup_expired(self, ttl_seconds: float) -> int:
+        # Primary keys in Redis expire via Redis TTL; sweep any local degraded fallback entries
+        if not self._local_fallback:
+            return 0
+        now = time.time()
+        expired_ids = [
+            sid for sid, sess in list(self._local_fallback.items())
+            if now - getattr(sess, "last_active", now) > ttl_seconds
+        ]
+        for sid in expired_ids:
+            self._local_fallback.pop(sid, None)
+        return len(expired_ids)
+
+    def count(self) -> int:
+        return len(self.get_all_ids())
+
+    def get_all_ids(self) -> List[str]:
+        try:
+            keys = []
+            cursor = 0
+            pattern = f"{self.prefix}*"
+            while True:
+                cursor, matched = self.client.scan(cursor=cursor, match=pattern, count=100)
+                for k in matched:
+                    if isinstance(k, bytes):
+                        k = k.decode("utf-8")
+                    keys.append(k[len(self.prefix):])
+                if cursor == 0:
+                    break
+            return keys
+        except Exception as e:
+            logger.error(f"[RedisSessionStore] Error listing sessions: {e}")
+            return []
+
+    def clear(self) -> None:
+        try:
+            pattern = f"{self.prefix}*"
+            cursor = 0
+            while True:
+                cursor, matched = self.client.scan(cursor=cursor, match=pattern, count=100)
+                if matched:
+                    self.client.delete(*matched)
+                if cursor == 0:
+                    break
+        except Exception as e:
+            logger.error(f"[RedisSessionStore] Error clearing sessions: {e}")
+
+
 def create_session_store(
     backend: Optional[str] = None,
     max_size: Optional[int] = None,
-    db_path: Optional[Path] = None
+    db_path: Optional[Path] = None,
+    redis_url: Optional[str] = None
 ) -> SessionStoreInterface:
     """Factory creating the configured session store backend."""
     selected_backend = (backend or settings.SESSION_STORE_BACKEND).lower()
     capacity = max_size or settings.SESSION_LRU_MAX_SIZE
-    if selected_backend == "sqlite":
+    if selected_backend == "redis" or (backend is None and bool(settings.REDIS_URL)):
+        try:
+            store = RedisSessionStore(redis_url=redis_url or settings.REDIS_URL)
+            store.client.ping()
+            logger.info("Initializing RedisSessionStore (Multi-Worker Safe)")
+            return store
+        except Exception as e:
+            logger.warning(f"RedisSessionStore initialization failed: {e}. Falling back to InMemoryTTLSessionStore.")
+            return InMemoryTTLSessionStore(max_size=capacity)
+    elif selected_backend == "sqlite":
         logger.info("Initializing SharedSQLiteSessionStore (Multi-Worker Safe)")
         return SharedSQLiteSessionStore(db_path=db_path)
     logger.info(f"Initializing InMemoryTTLSessionStore (LRU Capacity: {capacity})")
@@ -451,24 +589,40 @@ class SessionJanitor:
                 logger.error(f"[Janitor] Error during sweep: {e}")
 
     def start(self):
-        """Starts the background janitor task in the running asyncio loop."""
-        if self._running:
+        """Starts the background janitor task once per process in the running asyncio loop."""
+        if self._running and self._task and not self._task.done():
             return
-        self._running = True
         try:
             loop = asyncio.get_running_loop()
+            self._running = True
             self._task = loop.create_task(self._sweep_loop())
             logger.info(f"[Janitor] Background session janitor started (Sweep interval: {self.sweep_interval}s, TTL: {self.ttl_seconds}s)")
         except RuntimeError:
+            self._running = False
+            self._task = None
             logger.debug("[Janitor] No running event loop to start background janitor.")
 
     def stop(self):
-        """Stops the janitor task."""
+        """Stops the janitor task synchronously."""
         self._running = False
-        if self._task and not self._task.done():
-            self._task.cancel()
-            self._task = None
+        task = self._task
+        self._task = None
+        if task and not task.done():
+            task.cancel()
             logger.info("[Janitor] Background session janitor stopped.")
+
+    async def stop_async(self):
+        """Stops and awaits cancellation of the janitor task cleanly."""
+        self._running = False
+        task = self._task
+        self._task = None
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            logger.info("[Janitor] Background session janitor stopped and drained.")
 
 
 # Default global instances

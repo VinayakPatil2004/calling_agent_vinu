@@ -1,0 +1,55 @@
+services:
+  citylinc-redis:
+    image: redis:7-alpine
+    container_name: citylinc-prod-redis
+    command: >
+      redis-server
+      --requirepass "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env.production}"
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis_prod_data:/data
+    restart: unless-stopped
+    networks:
+      - citylinc-prod-net
+
+  citylinc-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    container_name: citylinc-prod-backend
+    env_file:
+      - .env.production
+    environment:
+      - ENVIRONMENT=production
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env.production}@citylinc-redis:6379/0
+      - UVICORN_WORKERS=${UVICORN_WORKERS:-4}
+    ports:
+      # Bound strictly to VPS loopback; public HTTPS/WSS traffic enters via host Nginx + TLS
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      citylinc-redis:
+        condition: service_healthy
+    volumes:
+      - tts_cache_data:/app/data/tts_cache
+      - audio_cache_data:/app/backend/app/static/audio_cache
+      - app_logs:/app/logs
+    restart: unless-stopped
+    networks:
+      - citylinc-prod-net
+
+networks:
+  citylinc-prod-net:
+    driver: bridge
+
+volumes:
+  redis_prod_data:
+  tts_cache_data:
+  audio_cache_data:
+  app_logs:

@@ -9,6 +9,7 @@ Enforces business rules:
 import asyncio
 import hashlib
 import logging
+import threading
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, Callable, Awaitable
 from datetime import datetime, timezone, timedelta
@@ -79,10 +80,34 @@ class CallRestrictionService:
         self._timeout_callbacks: Dict[str, Callable[[str], Awaitable[None]]] = {}
         self._watchdog_task: Optional[asyncio.Task] = None
         self._watchdog_running: bool = False
+        self._recovery_lock = threading.Lock()
 
     def normalize_mobile(self, raw_phone: str):
         """Validates and normalizes phone number to E.164."""
         return normalize_mobile_number(raw_phone)
+
+    def is_pilot_authorized(self, phone: Optional[str] = None) -> tuple[bool, str]:
+        """
+        Validates caller eligibility against the pilot whitelist.
+        Fails closed: if pilot mode is disabled, returns False with reason.
+        If whitelist is configured, only whitelisted phone numbers are allowed.
+        """
+        if not settings.PILOT_MODE_ENABLED:
+            return False, "Pilot mode is currently disabled by administrator."
+        
+        if not phone:
+            return False, "Missing caller phone number."
+
+        is_valid, canonical, _ = self.normalize_mobile(phone)
+        if not is_valid or not canonical:
+            return False, "Invalid caller phone number."
+
+        whitelist = [x.strip() for x in settings.PILOT_WHITELIST.split(",") if x.strip()]
+        if whitelist and canonical not in whitelist:
+            return False, "Caller phone number is not on the authorized pilot whitelist."
+
+        return True, "Caller is authorized for pilot."
+
 
     def get_ist_date(self, dt: Optional[datetime] = None) -> str:
         """Returns canonical IST date string (YYYY-MM-DD)."""
@@ -246,10 +271,12 @@ class CallRestrictionService:
                 f"[RateLimit] Call CONNECTED: id={provider_call_id} | caller={masked} | "
                 f"Today: {count}/{self.max_daily_calls} | Remaining: {remaining} | Status: {status_code}"
             )
-            # Schedule 180-second server-side duration enforcement
+            # Schedule 180-second server-side duration enforcement (avoid duplicating live timers on duplicate webhooks)
             if on_timeout_callback:
                 self._timeout_callbacks[provider_call_id] = on_timeout_callback
-            self.schedule_call_timeout(provider_call_id, self.max_duration_sec)
+            existing_task = self._active_timeouts.get(provider_call_id)
+            if status_code == "connected" or not existing_task or existing_task.done():
+                self.schedule_call_timeout(provider_call_id, self.max_duration_sec)
 
             return CallConnectResult(
                 allowed=True,
@@ -271,16 +298,17 @@ class CallRestrictionService:
                 message=DAILY_LIMIT_EXCEEDED_MESSAGE_MR if status_code == "daily_limit_exceeded" else "Service unavailable."
             )
 
-    def schedule_call_timeout(self, provider_call_id: str, timeout_seconds: int = 180) -> None:
+    def schedule_call_timeout(self, provider_call_id: str, timeout_seconds: float = 180.0) -> None:
         """
-        Schedules a background asynchronous timer to automatically terminate the call at 180 seconds.
+        Schedules a background asynchronous timer to automatically terminate the call at timeout_seconds.
         """
         self.cancel_call_timeout(provider_call_id)
+        bounded_seconds = max(0.0, float(timeout_seconds))
         try:
             loop = asyncio.get_running_loop()
-            task = loop.create_task(self._call_timeout_runner(provider_call_id, timeout_seconds))
+            task = loop.create_task(self._call_timeout_runner(provider_call_id, bounded_seconds))
             self._active_timeouts[provider_call_id] = task
-            logger.info(f"[CallDuration] Scheduled {timeout_seconds}s timeout for call {provider_call_id}")
+            logger.info(f"[CallDuration] Scheduled {bounded_seconds:.2f}s timeout for call {provider_call_id}")
         except RuntimeError:
             logger.debug(f"[CallDuration] No active event loop to schedule timeout for {provider_call_id}")
 
@@ -293,7 +321,16 @@ class CallRestrictionService:
             return True
         return False
 
-    async def _call_timeout_runner(self, provider_call_id: str, timeout_seconds: int) -> None:
+    def cancel_all_timeouts(self) -> int:
+        """Cancels all active per-call timeout tasks cleanly during process shutdown."""
+        cancelled = 0
+        for call_id in list(self._active_timeouts.keys()):
+            if self.cancel_call_timeout(call_id):
+                cancelled += 1
+        self._timeout_callbacks.clear()
+        return cancelled
+
+    async def _call_timeout_runner(self, provider_call_id: str, timeout_seconds: float) -> None:
         """Background coroutine that sleeps for timeout duration and enforces termination."""
         try:
             await asyncio.sleep(timeout_seconds)
@@ -312,13 +349,23 @@ class CallRestrictionService:
 
     async def terminate_call_at_limit(self, provider_call_id: str) -> None:
         """
-        Enforces call termination when 180-second limit is reached.
-        Marks call record in database, issues carrier hangup request, and executes termination callback.
+        Enforces call termination when duration limit is reached.
+        Marks call record idempotently, issues carrier hangup if newly terminated,
+        and executes local stream termination callback.
         """
         success, duration, status = self.storage.record_call_termination(
             provider_call_id,
-            termination_reason="max_duration_180s"
+            termination_reason="max_duration_180s",
+            max_bounded_duration=float(max(self.max_duration_sec, settings.MAX_WEB_DURATION_SECONDS)),
         )
+        if not success or status in ("already_terminated", "call_not_found"):
+            self._timeout_callbacks.pop(provider_call_id, None)
+            logger.debug(
+                f"[CallDuration] Skipping limit enforcement for {provider_call_id}: "
+                f"status={status}, success={success}"
+            )
+            return
+
         logger.info(
             f"[CallDuration] Call {provider_call_id} terminated at limit. "
             f"Duration: {duration:.1f}s | Status: {status}"
@@ -552,58 +599,122 @@ class CallRestrictionService:
                 logger.error(f"[Watchdog] Error during watchdog iteration: {e}")
 
     def start_watchdog_loop(self, poll_interval_seconds: float = 5.0):
-        """Starts the multi-worker database watchdog in the active asyncio loop."""
-        if self._watchdog_running:
+        """Starts the multi-worker database watchdog once per process in the active asyncio loop."""
+        if self._watchdog_running and self._watchdog_task and not self._watchdog_task.done():
             return
-        self._watchdog_running = True
         try:
             loop = asyncio.get_running_loop()
+            self._watchdog_running = True
             self._watchdog_task = loop.create_task(self._watchdog_loop(poll_interval_seconds))
             logger.info(f"[Watchdog] Database watchdog started (Interval: {poll_interval_seconds}s)")
         except RuntimeError:
+            self._watchdog_running = False
+            self._watchdog_task = None
             logger.debug("[Watchdog] No running event loop to start watchdog.")
 
     def stop_watchdog_loop(self):
-        """Stops the background database watchdog."""
+        """Stops the background database watchdog synchronously."""
         self._watchdog_running = False
-        if self._watchdog_task and not self._watchdog_task.done():
-            self._watchdog_task.cancel()
-            self._watchdog_task = None
+        task = self._watchdog_task
+        self._watchdog_task = None
+        if task and not task.done():
+            task.cancel()
             logger.info("[Watchdog] Database watchdog stopped.")
+
+    async def stop_watchdog_loop_async(self):
+        """Stops and awaits cancellation of the background database watchdog."""
+        self._watchdog_running = False
+        task = self._watchdog_task
+        self._watchdog_task = None
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            logger.info("[Watchdog] Database watchdog stopped and drained.")
 
     def recover_active_call_timeouts(self) -> int:
         """
         Crash-recovery routine invoked on server startup.
-        Inspects active calls in database. If a call passed its 180s deadline while the server
-        was restarting, immediately terminates it. Otherwise reschedules remaining seconds.
+        Inspects active connected calls in database using authoritative connected_at/deadline_at
+        timestamps. Overdue calls are terminated idempotently with bounded duration; still-active
+        calls resume remaining timeout cleanly without duplicate timers.
         """
-        now_utc = get_utc_now()
-        active_calls = self.storage.get_active_connected_calls()
-        recovered_count = 0
+        with self._recovery_lock:
+            now_utc = get_utc_now()
+            active_calls = self.storage.get_active_connected_calls()
+            recovered_count = 0
+            max_ceiling_sec = float(max(self.max_duration_sec, settings.MAX_WEB_DURATION_SECONDS))
 
-        for call in active_calls:
-            call_id = call["provider_call_id"]
-            deadline_str = call.get("deadline_at")
-            if not deadline_str:
-                continue
+            for call in active_calls:
+                call_id = call["provider_call_id"]
+                conn_str = call.get("connected_at")
+                deadline_str = call.get("deadline_at")
 
-            try:
-                deadline_dt = datetime.fromisoformat(deadline_str)
-                if deadline_dt.tzinfo is None:
-                    deadline_dt = deadline_dt.replace(tzinfo=timezone.utc)
+                conn_dt: Optional[datetime] = None
+                if conn_str:
+                    try:
+                        conn_dt = datetime.fromisoformat(str(conn_str))
+                        if conn_dt.tzinfo is None:
+                            conn_dt = conn_dt.replace(tzinfo=timezone.utc)
+                        else:
+                            conn_dt = conn_dt.astimezone(timezone.utc)
+                    except Exception:
+                        conn_dt = None
+
+                deadline_dt: Optional[datetime] = None
+                if deadline_str:
+                    try:
+                        deadline_dt = datetime.fromisoformat(str(deadline_str))
+                        if deadline_dt.tzinfo is None:
+                            deadline_dt = deadline_dt.replace(tzinfo=timezone.utc)
+                        else:
+                            deadline_dt = deadline_dt.astimezone(timezone.utc)
+                    except Exception:
+                        deadline_dt = None
+
+                # Synthesize bounded deadline from connected_at if deadline_at is missing/corrupted
+                if deadline_dt is None and conn_dt is not None:
+                    deadline_dt = conn_dt + timedelta(seconds=self.max_duration_sec)
+
+                # If both timestamps are missing or corrupted, terminate safely with 0.0s duration
+                if deadline_dt is None:
+                    self.cancel_call_timeout(call_id)
+                    ok, _, term_status = self.storage.record_call_termination(
+                        call_id,
+                        termination_reason="max_duration_180s",
+                        max_bounded_duration=max_ceiling_sec,
+                    )
+                    if ok and term_status == "terminated":
+                        recovered_count += 1
+                    continue
 
                 remaining_sec = (deadline_dt - now_utc).total_seconds()
                 if remaining_sec <= 0:
                     logger.warning(f"[CrashRecovery] Call {call_id} expired during server downtime. Marking terminated.")
-                    self.storage.record_call_termination(call_id, termination_reason="max_duration_180s")
+                    self.cancel_call_timeout(call_id)
+                    ok, _, term_status = self.storage.record_call_termination(
+                        call_id,
+                        termination_reason="max_duration_180s",
+                        terminated_at=deadline_dt,
+                        max_bounded_duration=max_ceiling_sec,
+                    )
+                    if ok and term_status == "terminated":
+                        recovered_count += 1
                 else:
-                    logger.info(f"[CrashRecovery] Rescheduling timeout for {call_id} with remaining {remaining_sec:.1f}s")
-                    self.schedule_call_timeout(call_id, int(remaining_sec))
-                recovered_count += 1
-            except Exception as e:
-                logger.error(f"[CrashRecovery] Error evaluating active call {call_id}: {e}")
+                    bounded_remaining = min(max(0.05, remaining_sec), max_ceiling_sec)
+                    existing_task = self._active_timeouts.get(call_id)
+                    if existing_task and not existing_task.done():
+                        logger.debug(f"[CrashRecovery] Active timer already scheduled for {call_id}; skipping duplicate.")
+                    else:
+                        logger.info(
+                            f"[CrashRecovery] Rescheduling timeout for {call_id} with remaining {bounded_remaining:.2f}s"
+                        )
+                        self.schedule_call_timeout(call_id, bounded_remaining)
+                        recovered_count += 1
 
-        return recovered_count
+            return recovered_count
 
 
 # Global singleton instance

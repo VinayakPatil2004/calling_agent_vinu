@@ -64,8 +64,11 @@ class MultilingualDetector:
             "aahe", "ahe", "ahet", "nahi", "nahie", "kay", "kadhi", "kuthe", "kiti",
             "vajata", "varun", "kadun", "sathi", "cha", "chi", "che", "chya", "dya",
             "sanga", "sangal", "havi", "hava", "hve", "mala", "amhala", "tumhala",
-            "mahiti", "thamba", "yeil", "jail", "pahije", "kiti", "baddal", "krupaya",
-            "namaskar", "sutnar", "kuthoon"
+            "mahiti", "thamba", "yeil", "jail", "pahije", "baddal", "krupaya",
+            "namaskar", "sutnar", "kuthoon", "tikit", "bhade", "paise", "pasun",
+            "paryant", "chalte", "chalel", "madhe", "kasa", "kashi", "kase",
+            "kadhaycha", "mazya", "maza", "mazi", "rahili", "haravla", "haravali",
+            "takrar", "javal", "dhanyawad", "nako", "hoy", "te", "la", "ahet"
         }
 
         # 4. Hinglish (Roman Hindi) transliteration markers
@@ -73,7 +76,9 @@ class MultilingualDetector:
             "hai", "hain", "nahi", "kya", "kab", "kahan", "kaise", "kitna", "kitne",
             "kitni", "baje", "se", "chahiye", "batao", "bataiye", "dijiye", "milegi",
             "aayegi", "jaana", "mujhe", "humein", "aapko", "bhai", "kripya", "hoga",
-            "hogi", "bataen", "de do", "chalta", "chalegi"
+            "hogi", "bataen", "de do", "chalta", "chalegi", "ke", "ka", "ki", "ko",
+            "me", "mein", "par", "tak", "kiraya", "chhoot", "samay", "shikayat",
+            "madad", "shukriya", "mera", "meri", "kho", "gaya", "gayi", "kal", "subah"
         }
 
         # 5. Common English functional and transit markers
@@ -170,7 +175,7 @@ class MultilingualDetector:
             # "है" / "हैं" / "नहीं" -> Strictly Hindi
             if any(w in clean_text for w in ["आहे", "आहेत", "नाही", "नाहीये", "कधी", "कुठे", "वरून", "साठी", "पासून", "पासुन", "जायचं", "जायचे", "देतील", "करतील"]):
                 mr_hits += 3
-            if any(w in clean_text for w in ["है", "हैं", "नहीं", "कब", "कहाँ", "से", "बताइए", "चाहिए", "देंगे", "करेंगे", "जाएंगे", "सकते", "सकता", "सकती"]):
+            if any(w in clean_text for w in ["है", "हैं", "नहीं", "कब", "कहाँ", "बताइए", "चाहिए", "देंगे", "करेंगे", "जाएंगे", "सकते", "सकता", "सकती"]) or re.search(r'(?<![\u0900-\u097F])से(?![\u0900-\u097F])', clean_text):
                 hi_hits += 3
 
             # Acoustic STT weighting
@@ -228,12 +233,12 @@ class MultilingualDetector:
             mr_rom_hits = sum(1 for t in tokens if t in self.mr_roman_markers)
             hi_rom_hits = sum(1 for t in tokens if t in self.hi_roman_markers)
 
-            # Check strong Roman Marathi signals (e.g. 'varun', 'sathi', 'kiti vajata', 'aahe')
-            if any(term in clean_text.lower() for term in ["varun", "sathi", "kiti vajata", "aahe", "ahe", "sangal", "chi mahiti"]):
+            # Check strong Roman Marathi signals (word boundaries prevent 'ahe' matching inside 'ahead')
+            if re.search(r'\b(?:varun|sathi|kiti\s+vajata|aahe|ahe|sangal|chi\s+mahiti)\b', clean_text, re.IGNORECASE):
                 mr_rom_hits += 3
 
-            # Check strong Hinglish signals (e.g. 'kitne ka hai', 'batao', 'kab aayegi', 'milegi kya')
-            if any(term in clean_text.lower() for term in ["kitne ka hai", "batao", "bataiye", "kab aayegi", "milegi kya", "chahiye"]):
+            # Check strong Hinglish signals
+            if re.search(r'\b(?:kitne\s+ka\s+hai|batao|bataiye|kab\s+aayegi|milegi\s+kya|chahiye)\b', clean_text, re.IGNORECASE):
                 hi_rom_hits += 3
 
             # If acoustic STT indicated en-IN and English markers dominate:

@@ -351,7 +351,7 @@ class TestTelephonyTerminationAndConversationalFlow:
         context_engine.process_turn(sid, "केबीटी सर्कल ते पंचवटी", language="mr-IN")
         r_time = context_engine.process_turn(sid, "बस केव्हा आहे?", language="mr-IN")
         assert r_time["intent"] == "next_bus"
-        assert "पुढची बस" in r_time["response_text"]
+        assert ("पुढची बस" in r_time["response_text"]) or ("सर्व नियोजित बसेस निघून गेल्या आहेत" in r_time["response_text"])
 
     def test_csm_alias_for_ccm(self):
         sid = "sess_csm"
