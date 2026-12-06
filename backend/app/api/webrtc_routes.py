@@ -10,7 +10,8 @@ import json
 import logging
 import time
 import uuid
-from typing import Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional
+from weakref import WeakKeyDictionary
 from fastapi import APIRouter, Request, HTTPException, status
 from pydantic import BaseModel
 try:
@@ -43,8 +44,9 @@ from backend.app.integrations.sarvam.tts import tts_client
 from backend.app.integrations.llm.client import llm_client
 from backend.app.services.webrtc_media import CityLincAudioTrack, InboundAudioReceiver
 from backend.app.services.conversation_context import context_engine
+from backend.app.services.number_formatter import format_text_for_speech
 from backend.app.services.transit_tools import clean_text_for_voice
-from backend.app.services.session_store import UnifiedSession, session_store
+from backend.app.services.session_store import SessionStoreUnavailableError, UnifiedSession, session_store
 from backend.app.services.call_restriction_service import WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 from backend.app.services.live_debug_recorder import live_inspector
@@ -55,10 +57,112 @@ logger = logging.getLogger("citylinc.webrtc.router")
 router = APIRouter(prefix="/api/webrtc", tags=["WebRTC"])
 
 # Active WebRTC PeerConnections registry: session_id -> metadata
-_active_peer_connections: Dict[str, Dict] = {}
+_active_peer_connections: Dict[str, Dict[str, Any]] = {}
+
+# Per-event-loop registry of per-session asyncio locks to serialize session mutations safely
+_session_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]] = WeakKeyDictionary()
 
 # Simple in-memory IP daily session counter to enforce Phase 4 rate limits
 _daily_ip_sessions: Dict[str, list] = {}
+
+_SESSION_STORE_UNAVAILABLE_DC_PAYLOAD = {
+    "type": "error",
+    "code": "SESSION_STORE_UNAVAILABLE",
+    "message": "Session temporarily unavailable",
+}
+
+
+def _get_session_lock(session_id: str) -> asyncio.Lock:
+    """Returns the asyncio.Lock for session_id bound to the currently running event loop."""
+    loop = asyncio.get_running_loop()
+    loop_locks = _session_locks.setdefault(loop, {})
+    lock = loop_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        loop_locks[session_id] = lock
+    return lock
+
+
+def _track_task(meta: Optional[Dict[str, Any]], task: asyncio.Task) -> asyncio.Task:
+    """Tracks a background asyncio task on connection_meta and logs unhandled exceptions."""
+    if meta is not None:
+        tasks = meta.setdefault("tasks", set())
+        tasks.add(task)
+
+        def _on_done(done_task: asyncio.Task):
+            tasks.discard(done_task)
+            if not done_task.cancelled():
+                try:
+                    exc = done_task.exception()
+                except Exception:
+                    exc = None
+                if exc is not None:
+                    logger.error(f"Unhandled WebRTC background task error: {exc}")
+
+        task.add_done_callback(_on_done)
+    return task
+
+
+def _schedule_meta_coro(meta: Dict[str, Any], coro) -> Optional[asyncio.Task]:
+    """Safely schedules a coroutine onto the session's event loop from sync or worker callbacks."""
+    if meta.get("closed"):
+        coro.close()
+        return None
+
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+
+    target_loop = meta.get("loop")
+    if target_loop is not None and target_loop.is_running():
+        if running_loop is target_loop:
+            task = running_loop.create_task(coro)
+            return _track_task(meta, task)
+
+        def _spawn():
+            if meta.get("closed"):
+                coro.close()
+                return
+            task = target_loop.create_task(coro)
+            _track_task(meta, task)
+
+        target_loop.call_soon_threadsafe(_spawn)
+        return None
+
+    if running_loop is not None:
+        meta["loop"] = running_loop
+        task = running_loop.create_task(coro)
+        return _track_task(meta, task)
+
+    coro.close()
+    return None
+
+
+def _send_dc_message_safe(meta: Dict[str, Any], data: Dict[str, Any]) -> None:
+    """Best-effort DataChannel JSON send that never propagates transport failures."""
+    dc = meta.get("data_channel")
+    if dc and getattr(dc, "readyState", None) == "open":
+        try:
+            dc.send(json.dumps(data))
+        except Exception as exc:
+            logger.debug(f"DataChannel send failed: {exc}")
+
+
+def _emit_session_store_unavailable(meta: Dict[str, Any], recover_status: Optional[str] = "listening") -> None:
+    """Emits structured session-store error without leaking internals and clears pending UI status."""
+    _send_dc_message_safe(meta, dict(_SESSION_STORE_UNAVAILABLE_DC_PAYLOAD))
+    if recover_status:
+        _send_dc_message_safe(meta, {"type": "status", "status": recover_status})
+
+
+def _load_latest_session(session_id: str, meta: Dict[str, Any]) -> UnifiedSession:
+    """Reloads latest persisted session from session_store (raising on store failure)."""
+    stored = session_store.get(session_id)
+    if stored is not None:
+        meta["session"] = stored
+        return stored
+    return meta["session"]
 
 
 class WebRTCOfferRequest(BaseModel):
@@ -123,19 +227,31 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
     raw_req_lang = offer_req.language or "auto"
     req_language = raw_req_lang if raw_req_lang in ("mr-IN", "hi-IN", "en-IN", "auto") else "auto"
 
-    # 2. Initialize or fetch UnifiedSession
-    session = session_store.get(session_id)
-    if not session:
-        default_lang = req_language if req_language in settings.SUPPORTED_LANGUAGES else "mr-IN"
-        session = UnifiedSession(
-            session_id=session_id,
-            default_language=default_lang,
-            client_ip=client_ip
+    # Clean up any prior active PeerConnection for the same session_id before rebinding
+    if session_id in _active_peer_connections:
+        await _cleanup_webrtc_session(session_id)
+
+    # 2. Initialize or fetch UnifiedSession under per-session serialization lock (fail-closed)
+    try:
+        async with _get_session_lock(session_id):
+            session = session_store.get(session_id)
+            if not session:
+                default_lang = req_language if req_language in settings.SUPPORTED_LANGUAGES else "mr-IN"
+                session = UnifiedSession(
+                    session_id=session_id,
+                    default_language=default_lang,
+                    client_ip=client_ip
+                )
+            else:
+                session.last_active = time.time()
+            session.requested_language = req_language
+            session_store.save(session)
+    except SessionStoreUnavailableError:
+        logger.error(f"WebRTC offer rejected for session {session_id}: session store unavailable.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Session temporarily unavailable."
         )
-        session.requested_language = req_language
-        session_store.save(session)
-    else:
-        session.requested_language = req_language
 
     # 3. Configure PeerConnection with public STUN
     config = RTCConfiguration(
@@ -149,7 +265,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
     outbound_audio_track = CityLincAudioTrack(sample_rate=48000)
     pc.addTrack(outbound_audio_track)
 
-    connection_meta = {
+    connection_meta: Dict[str, Any] = {
         "pc": pc,
         "outbound_track": outbound_audio_track,
         "inbound_receiver": None,
@@ -157,18 +273,61 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         "session": session,
         "start_time": time.time(),
         "turn_count": 0,
-        "client_ip": client_ip
+        "client_ip": client_ip,
+        "loop": asyncio.get_running_loop(),
+        "tasks": set(),
+        "epoch": 0,
+        "closed": False,
+        "cleanup_started": False,
     }
     _active_peer_connections[session_id] = connection_meta
 
     # 5. DataChannel for Map, Transcript and Status
     def _send_dc_message(data: dict):
-        dc = connection_meta.get("data_channel")
-        if dc and dc.readyState == "open":
-            try:
-                dc.send(json.dumps(data))
-            except Exception as e:
-                logger.debug(f"DataChannel send failed: {e}")
+        _send_dc_message_safe(connection_meta, data)
+
+    async def _handle_interrupt(expected_epoch: int):
+        try:
+            async with _get_session_lock(session_id):
+                if connection_meta.get("closed") or connection_meta.get("epoch", 0) != expected_epoch:
+                    return
+                current_session = _load_latest_session(session_id, connection_meta)
+                current_session.interrupt()
+                session_store.save(current_session)
+            _send_dc_message({"type": "interrupted", "status": "listening"})
+        except SessionStoreUnavailableError:
+            logger.error(f"WebRTC interrupt persistence failed for session {session_id}: session store unavailable.")
+            _emit_session_store_unavailable(connection_meta, recover_status="listening")
+        except Exception as ex:
+            logger.error(f"WebRTC interrupt handler error for session {session_id}: {ex}")
+
+    async def _handle_reset():
+        current_task = asyncio.current_task()
+        tasks_to_await = []
+        try:
+            async with _get_session_lock(session_id):
+                if connection_meta.get("closed"):
+                    return
+                connection_meta["epoch"] = connection_meta.get("epoch", 0) + 1
+                for task in list(connection_meta.get("tasks", ())):
+                    if task is not current_task and not task.done():
+                        task.cancel()
+                        tasks_to_await.append(task)
+
+                outbound_audio_track.flush(force=True)
+                current_session = _load_latest_session(session_id, connection_meta)
+                current_session.reset()
+                session_store.save(current_session)
+                context_engine.clear_context(current_session.session_id)
+            _send_dc_message({"type": "status", "status": "idle", "message": "Conversation reset."})
+        except SessionStoreUnavailableError:
+            logger.error(f"WebRTC reset persistence failed for session {session_id}: session store unavailable.")
+            _emit_session_store_unavailable(connection_meta, recover_status="listening")
+        except Exception as ex:
+            logger.error(f"WebRTC reset handler error for session {session_id}: {ex}")
+        finally:
+            if tasks_to_await:
+                await asyncio.gather(*tasks_to_await, return_exceptions=True)
 
     @pc.on("datachannel")
     def on_datachannel(channel):
@@ -190,18 +349,16 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 mtype = data.get("type")
                 if mtype in ("interrupt", "user_speaking"):
                     outbound_audio_track.flush(force=True)
-                    session.interrupt()
-                    _send_dc_message({"type": "interrupted", "status": "listening"})
+                    captured_epoch = connection_meta.get("epoch", 0)
+                    _schedule_meta_coro(connection_meta, _handle_interrupt(captured_epoch))
                 elif mtype == "reset":
-                    session.history.clear()
-                    context_engine.clear_context(session.session_id)
-                    _send_dc_message({"type": "status", "status": "idle", "message": "Conversation reset."})
+                    _schedule_meta_coro(connection_meta, _handle_reset())
                 elif mtype == "ping":
                     _send_dc_message({"type": "pong"})
                 elif mtype == "text":
                     query_text = (data.get("text") or "").strip()
                     if query_text:
-                        asyncio.create_task(_process_query_and_reply(query_text))
+                        _schedule_meta_coro(connection_meta, _process_query_and_reply(query_text))
             except Exception as ex:
                 logger.debug(f"DataChannel message parse error: {ex}")
 
@@ -209,46 +366,67 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
     async def _process_query_and_reply(
         query_text: str,
         user_audio_bytes: Optional[bytes] = None,
-        stt_latency_ms: float = 0.0
+        stt_latency_ms: float = 0.0,
+        expected_epoch: Optional[int] = None,
     ):
-        if not query_text:
+        normalized_query = (query_text or "").strip()
+        if not normalized_query:
             _send_dc_message({"type": "status", "status": "listening"})
             return
 
-        connection_meta["turn_count"] += 1
-        curr_turn = session.add_user_message(query_text)
+        turn_epoch = connection_meta.get("epoch", 0) if expected_epoch is None else expected_epoch
+        if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
+            return
 
-        _send_dc_message({
-            "type": "transcript",
-            "role": "user",
-            "text": query_text,
-            "language": session.current_language
-        })
-
-        # Step B: Tier 1 Deterministic Context Engine
+        # Step A: Ambient-noise / ignore-playback filtering BEFORE mutating or persisting session
         _send_dc_message({
             "type": "status",
             "status": "thinking",
             "stage": "nlu"
         })
         nlu_start = time.perf_counter()
-        ctx_response = context_engine.process_turn(session.session_id, query_text, language=session.current_language)
+        active_lang = connection_meta["session"].current_language
+        ctx_response = context_engine.process_turn(session_id, normalized_query, language=active_lang)
         if ctx_response.get("intent") == "ambient_noise" or ctx_response.get("ignore_playback"):
-            logger.info(f"WebRTC: Silently ignoring ambient chatter: '{query_text}'")
-            if session.history and session.history[-1].get("content") == query_text:
-                session.history.pop()
+            logger.info(f"WebRTC: Silently ignoring ambient chatter: '{normalized_query}'")
             _send_dc_message({
                 "type": "status",
                 "status": "listening"
             })
             return
 
+        if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
+            return
+
+        # Step B: Persist accepted user turn under per-session lock before proceeding to response/LLM
+        try:
+            async with _get_session_lock(session_id):
+                if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
+                    return
+                current_session = _load_latest_session(session_id, connection_meta)
+                curr_turn = current_session.add_user_message(normalized_query)
+                session_store.save(current_session)
+                connection_meta["turn_count"] = connection_meta.get("turn_count", 0) + 1
+                active_lang = current_session.current_language
+                history_snapshot = [dict(msg) for msg in current_session.history]
+        except SessionStoreUnavailableError:
+            logger.error(f"WebRTC user turn persistence failed for session {session_id}: session store unavailable.")
+            _emit_session_store_unavailable(connection_meta, recover_status="listening")
+            return
+
+        _send_dc_message({
+            "type": "transcript",
+            "role": "user",
+            "text": normalized_query,
+            "language": active_lang
+        })
+
         response_text = ctx_response.get("chat_text") or ctx_response.get("speech_text") or ctx_response.get("text", "")
-        spoken_text = ctx_response.get("speech_text") or format_text_for_speech(response_text, lang=session.current_language)
+        spoken_text = ctx_response.get("speech_text") or format_text_for_speech(response_text, lang=active_lang)
         map_action = ctx_response.get("map_action")
         handled_deterministically = ctx_response.get("handled_deterministically", True)
 
-        # Step C: Tier 2 Hybrid LLM with Transit Tools if required
+        # Step C: Tier 2 Hybrid LLM with Transit Tools if required (lock released across network I/O)
         if not handled_deterministically:
             _send_dc_message({
                 "type": "status",
@@ -257,39 +435,60 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
             })
             try:
                 llm_out = await llm_client.generate_response(
-                    messages=session.history,
-                    language_code=session.current_language
+                    messages=history_snapshot,
+                    language_code=active_lang
                 )
                 if llm_out and llm_out.strip():
                     response_text = clean_text_for_voice(llm_out)
-                    spoken_text = format_text_for_speech(response_text, lang=session.current_language)
+                    spoken_text = format_text_for_speech(response_text, lang=active_lang)
             except Exception as e:
                 logger.error(f"WebRTC LLM tool calling failed: {e}")
+
+        if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
+            return
 
         if not response_text:
             response_text = "मला समजले नाही. कृपया पुन्हा सांगा."
             spoken_text = response_text
 
         cmp_res = maybe_create_voice_complaint(
-            call_id=session.session_id,
+            call_id=session_id,
             intent=ctx_response.get("intent"),
-            user_text=query_text,
-            language=session.current_language,
+            user_text=normalized_query,
+            language=active_lang,
             channel="webrtc_voice",
-            ctx_session=context_engine.get_context(session.session_id),
+            ctx_session=context_engine.get_context(session_id),
         )
         response_text, spoken_text = apply_voice_complaint_result(
-            response_text, spoken_text, cmp_res, session.current_language, format_text_for_speech
+            response_text, spoken_text, cmp_res, active_lang, format_text_for_speech
         )
 
         nlu_latency_ms = (time.perf_counter() - nlu_start) * 1000
 
-        session.add_assistant_message(response_text, curr_turn)
+        # Step D: Re-validate turn state and persist assistant message under per-session lock
+        try:
+            async with _get_session_lock(session_id):
+                if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
+                    return
+                current_session = _load_latest_session(session_id, connection_meta)
+                appended = current_session.add_assistant_message(response_text, curr_turn)
+                if not appended:
+                    logger.info(
+                        f"WebRTC skipped stale/interrupted assistant turn {curr_turn} for session {session_id}."
+                    )
+                    return
+                session_store.save(current_session)
+                active_lang = current_session.current_language
+        except SessionStoreUnavailableError:
+            logger.error(f"WebRTC assistant turn persistence failed for session {session_id}: session store unavailable.")
+            _emit_session_store_unavailable(connection_meta, recover_status="listening")
+            return
+
         _send_dc_message({
             "type": "transcript",
             "role": "assistant",
             "text": response_text,
-            "language": session.current_language
+            "language": active_lang
         })
 
         if map_action:
@@ -299,7 +498,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 "data": map_action.get("data")
             })
 
-        # Step D: Synthesize & Stream Speech
+        # Step E: Synthesize & Stream Speech
         _send_dc_message({
             "type": "status",
             "status": "speaking"
@@ -310,7 +509,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         try:
             tts_res = await tts_client.synthesize(
                 text=spoken_text,
-                language_code=session.current_language,
+                language_code=active_lang,
                 include_raw_bytes=True
             )
             audio_bytes = tts_res.get("audio_bytes")
@@ -356,11 +555,11 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
 
         # Live telemetry & audio debug capture
         live_inspector.save_turn(
-            session_id=session.session_id,
+            session_id=session_id,
             turn_id=curr_turn,
             channel="webrtc",
             user_audio_bytes=user_audio_bytes,
-            user_transcript=query_text,
+            user_transcript=normalized_query,
             assistant_response_text=response_text,
             assistant_audio_bytes=audio_bytes,
             stt_latency_ms=stt_latency_ms,
@@ -372,19 +571,26 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
 
         queued_duration = outbound_audio_track.queued_duration_seconds
         if queued_duration > 0:
-            async def _switch_to_listening_after_playback(duration: float, turn: int):
+            async def _switch_to_listening_after_playback(duration: float, turn: int, expected: int):
                 await asyncio.sleep(duration)
+                if connection_meta.get("closed") or connection_meta.get("epoch", 0) != expected:
+                    return
                 if outbound_audio_track.active_utterance_id == str(turn) or outbound_audio_track.is_queue_empty():
                     _send_dc_message({
                         "type": "status",
                         "status": "listening"
                     })
-            asyncio.create_task(_switch_to_listening_after_playback(queued_duration, curr_turn))
+            _schedule_meta_coro(
+                connection_meta,
+                _switch_to_listening_after_playback(queued_duration, curr_turn, turn_epoch)
+            )
         else:
             _send_dc_message({
                 "type": "status",
                 "status": "listening"
             })
+
+    connection_meta["process_query"] = _process_query_and_reply
 
     # 6. Inbound Media Track Consumption & AI Intelligence Pipeline
     @pc.on("track")
@@ -400,16 +606,17 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
 
                 discarded = outbound_audio_track.flush(force=True)
                 if discarded > 0:
-                    session.interrupt()
-                    _send_dc_message({
-                        "type": "interrupted",
-                        "status": "listening"
-                    })
+                    captured_epoch = connection_meta.get("epoch", 0)
+                    await _handle_interrupt(captured_epoch)
 
             async def on_utterance_complete(wav_bytes: bytes):
                 """Processes complete speech utterance through CityLinc 3-Tier AI."""
                 if not wav_bytes or len(wav_bytes) < 640:
                     return
+                if connection_meta.get("closed"):
+                    return
+
+                turn_epoch = connection_meta.get("epoch", 0)
 
                 _send_dc_message({
                     "type": "status",
@@ -420,8 +627,9 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 # Sarvam STT Transcription:
                 # If requested_language is "auto", pass "unknown" so Saaras v4's multilingual decoder
                 # recognizes Marathi, Hindi, and English natively without forced phonetic distortion.
-                req_lang = getattr(session, "requested_language", "auto")
-                stt_lang = "unknown" if req_lang in ("auto", "unknown") else session.current_language
+                active_session = connection_meta["session"]
+                req_lang = getattr(active_session, "requested_language", "auto")
+                stt_lang = "unknown" if req_lang in ("auto", "unknown") else active_session.current_language
 
                 stt_start = time.perf_counter()
                 try:
@@ -432,10 +640,30 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                     )
                     transcript = (stt_res.get("transcript") or "").strip()
                     detected_lang = stt_res.get("language_code")
-                    if detected_lang and detected_lang in settings.SUPPORTED_LANGUAGES:
-                        if detected_lang != session.current_language:
-                            prev_lang = session.current_language
-                            session.current_language = detected_lang
+                except Exception as ex:
+                    logger.error(f"WebRTC STT Error: {ex}")
+                    transcript = ""
+                    detected_lang = None
+
+                stt_latency_ms = (time.perf_counter() - stt_start) * 1000
+
+                if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
+                    return
+
+                if detected_lang and detected_lang in settings.SUPPORTED_LANGUAGES:
+                    try:
+                        lang_switched = False
+                        prev_lang = None
+                        async with _get_session_lock(session_id):
+                            if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
+                                return
+                            current_session = _load_latest_session(session_id, connection_meta)
+                            if detected_lang != current_session.current_language:
+                                prev_lang = current_session.current_language
+                                current_session.current_language = detected_lang
+                                session_store.save(current_session)
+                                lang_switched = True
+                        if lang_switched:
                             logger.info(f"WebRTC language switched: {prev_lang} -> {detected_lang}")
                             _send_dc_message({
                                 "type": "language_switched",
@@ -443,11 +671,13 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                                 "previous_language": prev_lang,
                                 "reason": "speech_detection"
                             })
-                except Exception as ex:
-                    logger.error(f"WebRTC STT Error: {ex}")
-                    transcript = ""
-
-                stt_latency_ms = (time.perf_counter() - stt_start) * 1000
+                    except SessionStoreUnavailableError:
+                        logger.error(
+                            f"WebRTC language switch persistence failed for session {session_id}: "
+                            "session store unavailable."
+                        )
+                        _emit_session_store_unavailable(connection_meta, recover_status="listening")
+                        return
 
                 if not transcript:
                     _send_dc_message({"type": "status", "status": "listening"})
@@ -456,7 +686,8 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 await _process_query_and_reply(
                     query_text=transcript,
                     user_audio_bytes=wav_bytes,
-                    stt_latency_ms=stt_latency_ms
+                    stt_latency_ms=stt_latency_ms,
+                    expected_epoch=turn_epoch,
                 )
 
             receiver = InboundAudioReceiver(
@@ -476,45 +707,94 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
     async def on_connectionstatechange():
         logger.info(f"WebRTC connection state for {session_id}: {pc.connectionState}")
         if pc.connectionState in ("failed", "closed"):
-            await _cleanup_webrtc_session(session_id)
+            await _cleanup_webrtc_session(session_id, expected_meta=connection_meta)
 
-    # 8. Set Remote Description (Client SDP Offer)
-    offer = RTCSessionDescription(sdp=offer_req.sdp, type=offer_req.type)
-    await pc.setRemoteDescription(offer)
+    try:
+        # 8. Set Remote Description (Client SDP Offer)
+        offer = RTCSessionDescription(sdp=offer_req.sdp, type=offer_req.type)
+        await pc.setRemoteDescription(offer)
 
-    # 9. Create Answer & Gather Candidates (WHEP Gathered SDP)
-    answer = await pc.createAnswer()
-    await pc.setLocalDescription(answer)
+        # 9. Create Answer & Gather Candidates (WHEP Gathered SDP)
+        answer = await pc.createAnswer()
+        await pc.setLocalDescription(answer)
 
-    # Wait for ICE gathering with safety timeout (up to 1.5 seconds)
-    gathering_start = time.time()
-    while pc.iceGatheringState != "complete" and (time.time() - gathering_start) < 1.5:
-        await asyncio.sleep(0.05)
+        # Wait for ICE gathering with safety timeout (up to 1.5 seconds)
+        gathering_start = time.time()
+        while pc.iceGatheringState != "complete" and (time.time() - gathering_start) < 1.5:
+            await asyncio.sleep(0.05)
 
-    return WebRTCAnswerResponse(
-        sdp=pc.localDescription.sdp,
-        type=pc.localDescription.type,
-        session_id=session_id,
-        status="connected"
-    )
+        return WebRTCAnswerResponse(
+            sdp=pc.localDescription.sdp,
+            type=pc.localDescription.type,
+            session_id=session_id,
+            status="connected"
+        )
+    except Exception:
+        await _cleanup_webrtc_session(session_id, expected_meta=connection_meta)
+        raise
 
 
-async def _cleanup_webrtc_session(session_id: str):
-    """Safely closes PeerConnection, cleans media tracks, and logs call metrics."""
-    meta = _active_peer_connections.pop(session_id, None)
-    if not meta:
+async def _cleanup_webrtc_session(session_id: str, expected_meta: Optional[Dict[str, Any]] = None):
+    """Safely closes PeerConnection, cleans media tracks, cancels tasks, and logs call metrics."""
+    existing = _active_peer_connections.get(session_id)
+    if existing is None:
+        return
+    if expected_meta is not None and existing is not expected_meta:
         return
 
+    meta = _active_peer_connections.pop(session_id, None)
+    if not meta or meta.get("cleanup_started"):
+        return
+
+    meta["cleanup_started"] = True
+    meta["closed"] = True
+    meta["epoch"] = meta.get("epoch", 0) + 1
+
     logger.info(f"Cleaning up WebRTC session {session_id}")
+
+    current_task = asyncio.current_task()
+    tracked_tasks = [
+        task for task in list(meta.get("tasks") or ())
+        if task is not current_task and not task.done()
+    ]
+    for task in tracked_tasks:
+        task.cancel()
+    if tracked_tasks:
+        try:
+            await asyncio.gather(*tracked_tasks, return_exceptions=True)
+        except Exception as exc:
+            logger.debug(f"Error awaiting cancelled WebRTC tasks for {session_id}: {exc}")
+
     try:
         if meta.get("inbound_receiver"):
             await meta["inbound_receiver"].stop()
+    except Exception as e:
+        logger.debug(f"Error during WebRTC inbound receiver stop: {e}")
+
+    try:
         if meta.get("outbound_track"):
             meta["outbound_track"].close()
+    except Exception as e:
+        logger.debug(f"Error during WebRTC outbound track close: {e}")
+
+    try:
         if meta.get("pc"):
             await meta["pc"].close()
     except Exception as e:
         logger.debug(f"Error during WebRTC peer connection close: {e}")
+
+    session_obj = meta.get("session")
+    if session_obj is not None:
+        try:
+            async with _get_session_lock(session_id):
+                latest = session_store.get(session_id)
+                if latest is not None:
+                    latest.last_active = time.time()
+                    session_store.save(latest)
+        except SessionStoreUnavailableError:
+            logger.warning(f"WebRTC cleanup persistence skipped for {session_id}: session store unavailable.")
+        except Exception as ex:
+            logger.debug(f"WebRTC cleanup storage touch failed for {session_id}: {ex}")
 
     # Record completed call metrics into SQLite
     try:
