@@ -31,6 +31,10 @@ class SessionStoreUnavailableError(RuntimeError):
     """Raised when a persistent session store backend (Redis or SQLite) fails or is unavailable."""
 
 
+class SessionConflictError(RuntimeError):
+    """Raised when an optimistic compare-and-swap (CAS) session write detects concurrent modification."""
+
+
 class UnifiedSession:
     """
     Unified representation of a user conversation and transit session.
@@ -55,6 +59,10 @@ class UnifiedSession:
         self.consecutive_empty_count: int = 0
         self.created_at: float = time.time()
         self.last_active: float = time.time()
+
+        # Persistence versioning & incarnation identity (Phase 4B CAS)
+        self.state_version: int = 0
+        self.generation_id: str = uuid.uuid4().hex
 
         # Transit context fields
         self.origin: Optional[str] = None
@@ -144,6 +152,8 @@ class UnifiedSession:
             "destination": self.destination,
             "selected_route_id": self.selected_route_id,
             "selected_rno": self.selected_rno,
+            "state_version": int(getattr(self, "state_version", 0) or 0),
+            "generation_id": str(getattr(self, "generation_id", "") or ""),
             "extra_state": self.extra_state,
         }
 
@@ -167,6 +177,12 @@ class UnifiedSession:
         session.destination = data.get("destination")
         session.selected_route_id = data.get("selected_route_id")
         session.selected_rno = data.get("selected_rno")
+        try:
+            session.state_version = int(data.get("state_version", 0) or 0)
+        except (TypeError, ValueError):
+            session.state_version = 0
+        raw_generation = data.get("generation_id")
+        session.generation_id = str(raw_generation) if raw_generation is not None else ""
         session.extra_state = data.get("extra_state", {})
         return session
 
@@ -182,6 +198,20 @@ class SessionStoreInterface(ABC):
     @abstractmethod
     def save(self, session: UnifiedSession) -> None:
         """Saves or updates a session."""
+        pass
+
+    @abstractmethod
+    def save_cas(
+        self,
+        session: UnifiedSession,
+        expected_version: int,
+        expected_generation: Optional[str] = None,
+    ) -> int:
+        """
+        Atomically saves session only when stored version and generation match expectations.
+        Returns the committed state_version.
+        Raises SessionConflictError on mismatch/race or SessionStoreUnavailableError on storage error.
+        """
         pass
 
     @abstractmethod
@@ -231,6 +261,9 @@ class InMemoryTTLSessionStore(SessionStoreInterface):
     def save(self, session: UnifiedSession) -> None:
         with self._lock:
             session_id = session.session_id
+            if not getattr(session, "generation_id", ""):
+                session.generation_id = uuid.uuid4().hex
+            session.state_version = int(getattr(session, "state_version", 0) or 0) + 1
             if session_id in self._store:
                 self._store.move_to_end(session_id)
             else:
@@ -239,6 +272,49 @@ class InMemoryTTLSessionStore(SessionStoreInterface):
                     evicted_id, _ = self._store.popitem(last=False)
                     logger.info(f"[LRU] Evicted oldest inactive session: {evicted_id} (capacity: {self.max_size})")
             self._store[session_id] = session
+
+    def save_cas(
+        self,
+        session: UnifiedSession,
+        expected_version: int,
+        expected_generation: Optional[str] = None,
+    ) -> int:
+        exp_ver = int(expected_version)
+        exp_gen = str(expected_generation if expected_generation is not None else getattr(session, "generation_id", "") or "")
+        with self._lock:
+            session_id = session.session_id
+            existing = self._store.get(session_id)
+            if existing is None:
+                if not (exp_ver == 0 and exp_gen != ""):
+                    raise SessionConflictError(f"Session '{session_id}' is missing or was deleted.")
+            else:
+                curr_ver = int(getattr(existing, "state_version", 0) or 0)
+                curr_gen = str(getattr(existing, "generation_id", "") or "")
+                if exp_ver == 0 and exp_gen != "":
+                    raise SessionConflictError(f"Session '{session_id}' already exists.")
+                if curr_ver != exp_ver or curr_gen != exp_gen:
+                    raise SessionConflictError(
+                        f"Session '{session_id}' CAS conflict (expected v={exp_ver}, gen={exp_gen}; "
+                        f"actual v={curr_ver}, gen={curr_gen})."
+                    )
+
+            committed_ver = exp_ver + 1
+            committed_gen = exp_gen if exp_gen else uuid.uuid4().hex
+            payload = session.to_dict()
+            payload["state_version"] = committed_ver
+            payload["generation_id"] = committed_gen
+            stored_copy = UnifiedSession.from_dict(json.loads(json.dumps(payload)))
+
+            if session_id in self._store:
+                self._store.move_to_end(session_id)
+            else:
+                while len(self._store) >= self.max_size:
+                    evicted_id, _ = self._store.popitem(last=False)
+                    logger.info(f"[LRU] Evicted oldest inactive session: {evicted_id} (capacity: {self.max_size})")
+            self._store[session_id] = stored_copy
+            session.state_version = committed_ver
+            session.generation_id = committed_gen
+            return committed_ver
 
     def delete(self, session_id: str) -> bool:
         with self._lock:
@@ -346,7 +422,12 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
     def save(self, session: UnifiedSession) -> None:
         conn = self._get_connection()
         try:
-            data_json = json.dumps(session.to_dict())
+            committed_ver = int(getattr(session, "state_version", 0) or 0) + 1
+            committed_gen = str(getattr(session, "generation_id", "") or "") or uuid.uuid4().hex
+            payload = session.to_dict()
+            payload["state_version"] = committed_ver
+            payload["generation_id"] = committed_gen
+            data_json = json.dumps(payload)
             with conn:
                 conn.execute("""
                 INSERT INTO active_sessions (
@@ -367,11 +448,117 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
                     session.last_active,
                     session.created_at
                 ))
+            session.state_version = committed_ver
+            session.generation_id = committed_gen
             self._mark_healthy()
         except SessionStoreUnavailableError:
             raise
         except Exception as e:
             self._fail_operation(f"save({session.session_id})", e)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def save_cas(
+        self,
+        session: UnifiedSession,
+        expected_version: int,
+        expected_generation: Optional[str] = None,
+    ) -> int:
+        exp_ver = int(expected_version)
+        exp_gen = str(expected_generation if expected_generation is not None else getattr(session, "generation_id", "") or "")
+        committed_ver = exp_ver + 1
+        committed_gen = exp_gen if exp_gen else uuid.uuid4().hex
+
+        payload = session.to_dict()
+        payload["state_version"] = committed_ver
+        payload["generation_id"] = committed_gen
+        data_json = json.dumps(payload)
+
+        conn = self._get_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            cur = conn.cursor()
+            cur.execute("SELECT session_data FROM active_sessions WHERE session_id=?", (session.session_id,))
+            row = cur.fetchone()
+
+            if row is None:
+                if not (exp_ver == 0 and exp_gen != ""):
+                    conn.rollback()
+                    self._mark_healthy()
+                    raise SessionConflictError(f"Session '{session.session_id}' is missing or was deleted.")
+                conn.execute(
+                    """
+                    INSERT INTO active_sessions (
+                        session_id, caller_phone, client_ip, language, session_data, last_active, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        session.session_id,
+                        session.caller_phone,
+                        session.client_ip,
+                        session.current_language,
+                        data_json,
+                        session.last_active,
+                        session.created_at,
+                    ),
+                )
+            else:
+                try:
+                    existing_data = json.loads(row["session_data"])
+                except Exception:
+                    conn.rollback()
+                    self._mark_healthy()
+                    raise SessionConflictError(f"Session '{session.session_id}' has corrupt persisted payload.")
+
+                curr_ver = int(existing_data.get("state_version", 0) or 0)
+                curr_gen = str(existing_data.get("generation_id") or "")
+                if exp_ver == 0 and exp_gen != "":
+                    conn.rollback()
+                    self._mark_healthy()
+                    raise SessionConflictError(f"Session '{session.session_id}' already exists.")
+                if curr_ver != exp_ver or curr_gen != exp_gen:
+                    conn.rollback()
+                    self._mark_healthy()
+                    raise SessionConflictError(
+                        f"Session '{session.session_id}' CAS conflict (expected v={exp_ver}, gen={exp_gen}; "
+                        f"actual v={curr_ver}, gen={curr_gen})."
+                    )
+                conn.execute(
+                    """
+                    UPDATE active_sessions
+                    SET caller_phone = ?,
+                        client_ip = ?,
+                        language = ?,
+                        session_data = ?,
+                        last_active = ?
+                    WHERE session_id = ?
+                    """,
+                    (
+                        session.caller_phone,
+                        session.client_ip,
+                        session.current_language,
+                        data_json,
+                        session.last_active,
+                        session.session_id,
+                    ),
+                )
+
+            conn.commit()
+            session.state_version = committed_ver
+            session.generation_id = committed_gen
+            self._mark_healthy()
+            return committed_ver
+        except (SessionConflictError, SessionStoreUnavailableError):
+            raise
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            self._fail_operation(f"save_cas({session.session_id})", e)
         finally:
             try:
                 conn.close()
@@ -618,13 +805,105 @@ class RedisSessionStore(SessionStoreInterface):
         self._mark_healthy()
         return session
 
+    _LUA_SAVE_CAS = """
+local key = KEYS[1]
+local ttl = tonumber(ARGV[1])
+local expected_ver = tonumber(ARGV[2])
+local expected_gen = ARGV[3]
+local payload = ARGV[4]
+
+local current_raw = redis.call('GET', key)
+if not current_raw then
+    if expected_ver == 0 and expected_gen ~= '' then
+        redis.call('SETEX', key, ttl, payload)
+        return 'OK'
+    end
+    return 'CONFLICT_MISSING'
+end
+
+local ok, current_data = pcall(cjson.decode, current_raw)
+if not ok or type(current_data) ~= 'table' then
+    return 'CONFLICT_CORRUPT'
+end
+
+local curr_ver = tonumber(current_data['state_version']) or 0
+local curr_gen = current_data['generation_id']
+if curr_gen == nil or curr_gen == false then
+    curr_gen = ''
+else
+    curr_gen = tostring(curr_gen)
+end
+
+if expected_ver == 0 and expected_gen ~= '' then
+    return 'CONFLICT_EXISTS'
+end
+
+if curr_ver ~= expected_ver or curr_gen ~= expected_gen then
+    return 'CONFLICT_STALE'
+end
+
+redis.call('SETEX', key, ttl, payload)
+return 'OK'
+"""
+
     def save(self, session: UnifiedSession) -> None:
         try:
-            data_json = json.dumps(session.to_dict())
+            committed_ver = int(getattr(session, "state_version", 0) or 0) + 1
+            committed_gen = str(getattr(session, "generation_id", "") or "") or uuid.uuid4().hex
+            payload = session.to_dict()
+            payload["state_version"] = committed_ver
+            payload["generation_id"] = committed_gen
+            data_json = json.dumps(payload)
             self.client.setex(self._redis_key(session.session_id), self.ttl, data_json)
+            session.state_version = committed_ver
+            session.generation_id = committed_gen
             self._mark_healthy()
         except Exception as exc:
             self._fail_operation(f"save({session.session_id})", exc)
+
+    def save_cas(
+        self,
+        session: UnifiedSession,
+        expected_version: int,
+        expected_generation: Optional[str] = None,
+    ) -> int:
+        exp_ver = int(expected_version)
+        exp_gen = str(expected_generation if expected_generation is not None else getattr(session, "generation_id", "") or "")
+        committed_ver = exp_ver + 1
+        committed_gen = exp_gen if exp_gen else uuid.uuid4().hex
+
+        payload = session.to_dict()
+        payload["state_version"] = committed_ver
+        payload["generation_id"] = committed_gen
+        data_json = json.dumps(payload)
+        key = self._redis_key(session.session_id)
+
+        try:
+            status_res = self.client.eval(
+                self._LUA_SAVE_CAS,
+                1,
+                key,
+                str(self.ttl),
+                str(exp_ver),
+                exp_gen,
+                data_json,
+            )
+            if isinstance(status_res, bytes):
+                status_res = status_res.decode("utf-8")
+        except Exception as exc:
+            self._fail_operation(f"save_cas({session.session_id})", exc)
+
+        if status_res == "OK":
+            session.state_version = committed_ver
+            session.generation_id = committed_gen
+            self._mark_healthy()
+            return committed_ver
+
+        self._mark_healthy()
+        raise SessionConflictError(
+            f"Session '{session.session_id}' CAS conflict ({status_res}; "
+            f"expected v={exp_ver}, gen={exp_gen})."
+        )
 
     def delete(self, session_id: str) -> bool:
         try:

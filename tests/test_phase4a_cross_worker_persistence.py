@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from backend.app.main import app
 from backend.app.orchestrator.conversation_manager import ConversationManager
 from backend.app.services.session_store import (
+    SessionConflictError,
     SessionStoreInterface,
     SessionStoreUnavailableError,
     SharedSQLiteSessionStore,
@@ -64,10 +65,43 @@ class SharedJsonRedisLikeStore(SessionStoreInterface):
         self.save_calls.append({"call": call_num, "session_id": session.session_id, "turn": session.current_turn_id})
         if self.fail_save or (self.fail_save_on_call is not None and call_num == self.fail_save_on_call):
             raise SessionStoreUnavailableError(self.secret_error)
+        committed_ver = int(getattr(session, "state_version", 0) or 0) + 1
+        committed_gen = str(getattr(session, "generation_id", "") or "") or uuid.uuid4().hex
+        payload = session.to_dict()
+        payload["state_version"] = committed_ver
+        payload["generation_id"] = committed_gen
         self.backing_records[session.session_id] = {
-            "json": json.dumps(session.to_dict()),
+            "json": json.dumps(payload),
             "expires_at": time.time() + 900.0,
         }
+        session.state_version = committed_ver
+        session.generation_id = committed_gen
+
+    def save_cas(
+        self,
+        session: UnifiedSession,
+        expected_version: int,
+        expected_generation: str | None = None,
+    ) -> int:
+        exp_ver = int(expected_version)
+        exp_gen = str(expected_generation if expected_generation is not None else getattr(session, "generation_id", "") or "")
+        entry = self.backing_records.get(session.session_id)
+        if not entry:
+            if not (exp_ver == 0 and exp_gen != ""):
+                raise SessionConflictError("missing session")
+        else:
+            existing = json.loads(entry["json"])
+            curr_ver = int(existing.get("state_version", 0) or 0)
+            curr_gen = str(existing.get("generation_id") or "")
+            if exp_ver == 0 and exp_gen != "":
+                raise SessionConflictError("already exists")
+            if curr_ver != exp_ver or curr_gen != exp_gen:
+                raise SessionConflictError("stale version or generation")
+        session.state_version = exp_ver
+        if exp_gen:
+            session.generation_id = exp_gen
+        self.save(session)
+        return int(session.state_version)
 
     def delete(self, session_id: str) -> bool:
         self.delete_calls.append(session_id)

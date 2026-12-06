@@ -17,7 +17,7 @@ from backend.app.orchestrator.conversation_manager import conversation_manager
 from backend.app.services.language_detector import language_detector
 from backend.app.services.conversation_context import context_engine
 from backend.app.services.number_formatter import format_text_for_speech
-from backend.app.services.session_store import SessionStoreUnavailableError
+from backend.app.services.session_store import SessionConflictError, SessionStoreUnavailableError
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 
 logger = logging.getLogger("citylinc.ws")
@@ -83,6 +83,20 @@ async def _emit_ws_session_store_unavailable(websocket: WebSocket, recover_liste
         logger.debug(f"Failed sending WebSocket storage error frame: {send_err}")
 
 
+async def _emit_ws_session_conflict(websocket: WebSocket, recover_listening: bool = True) -> None:
+    """Emits controlled session conflict error over WebSocket without false completion."""
+    try:
+        await websocket.send_json({
+            "type": "error",
+            "code": "SESSION_CONFLICT",
+            "message": "Session state conflict; please retry.",
+        })
+        if recover_listening:
+            await websocket.send_json({"type": "status", "status": "listening"})
+    except Exception as send_err:
+        logger.debug(f"Failed sending WebSocket conflict error frame: {send_err}")
+
+
 @router.websocket("/ws/conversation")
 async def websocket_conversation_endpoint(websocket: WebSocket):
     """
@@ -100,6 +114,14 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
         await _emit_ws_session_store_unavailable(websocket, recover_listening=False)
         try:
             await websocket.close(code=1013, reason="Session store unavailable")
+        except Exception:
+            pass
+        return
+    except SessionConflictError:
+        logger.warning("WebSocket connection rejected: session conflict.")
+        await _emit_ws_session_conflict(websocket, recover_listening=False)
+        try:
+            await websocket.close(code=1013, reason="Session state conflict")
         except Exception:
             pass
         return
@@ -170,6 +192,14 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 await _emit_ws_session_store_unavailable(websocket, recover_listening=False)
                 try:
                     await websocket.close(code=1013, reason="Session store unavailable")
+                except Exception:
+                    pass
+                return
+            except SessionConflictError:
+                logger.warning(f"WebSocket client_ip persistence conflict for {session.session_id}.")
+                await _emit_ws_session_conflict(websocket, recover_listening=False)
+                try:
+                    await websocket.close(code=1013, reason="Session state conflict")
                 except Exception:
                     pass
                 return
@@ -258,6 +288,10 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     logger.error(f"WebSocket interrupt persistence failed for {session.session_id}: session store unavailable.")
                     await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
                     continue
+                except SessionConflictError:
+                    logger.warning(f"WebSocket interrupt persistence conflict for {session.session_id}.")
+                    await _emit_ws_session_conflict(websocket, recover_listening=True)
+                    continue
                 logger.info(f"Received user interruption for turn {target_turn}. Session advanced to: {turn_id}")
                 await websocket.send_json({
                     "type": "interrupted",
@@ -273,6 +307,10 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 except SessionStoreUnavailableError:
                     logger.error(f"WebSocket reset persistence failed for {session.session_id}: session store unavailable.")
                     await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
+                except SessionConflictError:
+                    logger.warning(f"WebSocket reset persistence conflict for {session.session_id}.")
+                    await _emit_ws_session_conflict(websocket, recover_listening=True)
                     continue
                 context_engine.clear_context(session.session_id)
                 await websocket.send_json({
@@ -391,6 +429,10 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                             logger.error(f"WebSocket empty-speech persistence failed for {session.session_id}: session store unavailable.")
                             await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
                             continue
+                        except SessionConflictError:
+                            logger.warning(f"WebSocket empty-speech persistence conflict for {session.session_id}.")
+                            await _emit_ws_session_conflict(websocket, recover_listening=True)
+                            continue
                         user_msg = (
                             stt_result.get(f"user_message_{curr_lang[:2]}") or
                             stt_result.get("user_message_mr") or
@@ -458,6 +500,10 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 except SessionStoreUnavailableError:
                     logger.error(f"WebSocket audio user-turn persistence failed for {session.session_id}: session store unavailable.")
                     await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
+                except SessionConflictError:
+                    logger.warning(f"WebSocket audio user-turn conflict for {session.session_id}.")
+                    await _emit_ws_session_conflict(websocket, recover_listening=True)
                     continue
 
                 logger.info(f"[{session.session_id[:8]}] [Turn {current_turn}] User: '{transcript}' [Lang: {detected_lang}]")
@@ -532,6 +578,10 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 except SessionStoreUnavailableError:
                     logger.error(f"WebSocket audio assistant persistence failed for {session.session_id}: session store unavailable.")
                     await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
+                except SessionConflictError:
+                    logger.warning(f"WebSocket audio assistant conflict for {session.session_id}.")
+                    await _emit_ws_session_conflict(websocket, recover_listening=True)
                     continue
 
                 if not appended:
@@ -626,6 +676,10 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     logger.error(f"WebSocket text user-turn persistence failed for {session.session_id}: session store unavailable.")
                     await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
                     continue
+                except SessionConflictError:
+                    logger.warning(f"WebSocket text user-turn conflict for {session.session_id}.")
+                    await _emit_ws_session_conflict(websocket, recover_listening=True)
+                    continue
 
                 await websocket.send_json({
                     "type": "transcript",
@@ -671,6 +725,10 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 except SessionStoreUnavailableError:
                     logger.error(f"WebSocket text assistant persistence failed for {session.session_id}: session store unavailable.")
                     await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
+                except SessionConflictError:
+                    logger.warning(f"WebSocket text assistant conflict for {session.session_id}.")
+                    await _emit_ws_session_conflict(websocket, recover_listening=True)
                     continue
 
                 if not appended:

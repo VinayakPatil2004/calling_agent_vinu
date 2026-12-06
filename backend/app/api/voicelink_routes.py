@@ -67,7 +67,7 @@ from backend.app.services.number_formatter import format_text_for_speech
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 from backend.app.services.acoustic_tuner import calculate_adaptive_silence_threshold
 from backend.app.orchestrator.conversation_manager import conversation_manager
-from backend.app.services.session_store import SessionStoreUnavailableError
+from backend.app.services.session_store import SessionConflictError, SessionStoreUnavailableError
 from backend.app.integrations.telephony.exotel_client import exotel_client
 from backend.app.database.call_storage import call_storage
 from backend.app.core.logging import set_correlation_id, clear_correlation_id
@@ -400,10 +400,10 @@ async def voicelink_incoming_call(
                     )
             context_engine.sessions[provider_call_id] = active_ctx
             logger.info(f"[VoiceLink] Pre-warmed cluster session context for call_id={provider_call_id}")
-        except SessionStoreUnavailableError:
+        except (SessionStoreUnavailableError, SessionConflictError):
             logger.warning(
                 f"[VoiceLink] Non-blocking session pre-warming skipped for call_id={provider_call_id}: "
-                "session store unavailable."
+                "session store unavailable or conflicted."
             )
         except Exception as pw_err:
             logger.warning(f"[VoiceLink] Non-blocking session pre-warming failed: {pw_err}")
@@ -1074,8 +1074,14 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                         language="mr-IN",
                         caller_phone=caller_phone,
                     )
+                    if caller_phone and not session.caller_phone:
+                        def _attach_caller(s):
+                            if not s.caller_phone:
+                                s.caller_phone = caller_phone
+                                s.metadata["caller_phone"] = caller_phone
+                        session, _ = conversation_manager.mutate_and_save(session, _attach_caller)
                     session_context_id = session.session_id
-                except SessionStoreUnavailableError:
+                except (SessionStoreUnavailableError, SessionConflictError):
                     logger.warning(
                         f"[VoiceLinkWS] Session store unavailable during stream start for call_id={call_id}; "
                         "continuing call with ContextEngine."

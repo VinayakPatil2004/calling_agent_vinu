@@ -19,7 +19,7 @@ from backend.app.services.circuit_breaker import sarvam_circuit_breaker
 from backend.app.services.dynamic_tts_cache import dynamic_tts_cache
 from backend.app.services.hybrid_policy_engine import hybrid_policy_engine
 from backend.app.services.policy_broadcast import policy_broadcast_service
-from backend.app.services.session_store import SessionStoreUnavailableError
+from backend.app.services.session_store import SessionConflictError, SessionStoreUnavailableError
 
 logger = logging.getLogger("citylinc.api.admin")
 admin_key_header = APIKeyHeader(name="X-Admin-Key", auto_error=False)
@@ -238,6 +238,12 @@ async def chat(req: ChatRequest):
         }
     except HTTPException:
         raise
+    except SessionConflictError:
+        logger.warning("REST /api/chat failed: session concurrency conflict after retries.")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Session state conflict; please retry.",
+        )
     except SessionStoreUnavailableError:
         logger.error("REST /api/chat failed: session store unavailable.")
         raise HTTPException(

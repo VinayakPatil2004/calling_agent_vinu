@@ -46,7 +46,12 @@ from backend.app.services.webrtc_media import CityLincAudioTrack, InboundAudioRe
 from backend.app.services.conversation_context import context_engine
 from backend.app.services.number_formatter import format_text_for_speech
 from backend.app.services.transit_tools import clean_text_for_voice
-from backend.app.services.session_store import SessionStoreUnavailableError, UnifiedSession, session_store
+from backend.app.services.session_store import (
+    SessionConflictError,
+    SessionStoreUnavailableError,
+    UnifiedSession,
+    session_store,
+)
 from backend.app.services.call_restriction_service import WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 from backend.app.services.live_debug_recorder import live_inspector
@@ -62,6 +67,9 @@ _active_peer_connections: Dict[str, Dict[str, Any]] = {}
 # Per-event-loop registry of per-session asyncio locks to serialize session mutations safely
 _session_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]] = WeakKeyDictionary()
 
+# Per-event-loop registry of in-flight cleanup tasks so rapid reconnects await prior teardown
+_inflight_cleanups: WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Task]] = WeakKeyDictionary()
+
 # Simple in-memory IP daily session counter to enforce Phase 4 rate limits
 _daily_ip_sessions: Dict[str, list] = {}
 
@@ -69,6 +77,12 @@ _SESSION_STORE_UNAVAILABLE_DC_PAYLOAD = {
     "type": "error",
     "code": "SESSION_STORE_UNAVAILABLE",
     "message": "Session temporarily unavailable",
+}
+
+_SESSION_CONFLICT_DC_PAYLOAD = {
+    "type": "error",
+    "code": "SESSION_CONFLICT",
+    "message": "Session state conflict; please retry.",
 }
 
 
@@ -81,6 +95,18 @@ def _get_session_lock(session_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         loop_locks[session_id] = lock
     return lock
+
+
+def _get_inflight_cleanup(session_id: str) -> Optional[asyncio.Task]:
+    """Returns any non-finished cleanup task for session_id on the running event loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    task = _inflight_cleanups.get(loop, {}).get(session_id)
+    if task is not None and not task.done():
+        return task
+    return None
 
 
 def _track_task(meta: Optional[Dict[str, Any]], task: asyncio.Task) -> asyncio.Task:
@@ -156,6 +182,13 @@ def _emit_session_store_unavailable(meta: Dict[str, Any], recover_status: Option
         _send_dc_message_safe(meta, {"type": "status", "status": recover_status})
 
 
+def _emit_session_conflict(meta: Dict[str, Any], recover_status: Optional[str] = "listening") -> None:
+    """Emits structured CAS conflict error and clears pending UI status."""
+    _send_dc_message_safe(meta, dict(_SESSION_CONFLICT_DC_PAYLOAD))
+    if recover_status:
+        _send_dc_message_safe(meta, {"type": "status", "status": recover_status})
+
+
 def _load_latest_session(session_id: str, meta: Dict[str, Any]) -> UnifiedSession:
     """Reloads latest persisted session from session_store (raising on store failure)."""
     stored = session_store.get(session_id)
@@ -227,25 +260,61 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
     raw_req_lang = offer_req.language or "auto"
     req_language = raw_req_lang if raw_req_lang in ("mr-IN", "hi-IN", "en-IN", "auto") else "auto"
 
-    # Clean up any prior active PeerConnection for the same session_id before rebinding
-    if session_id in _active_peer_connections:
-        await _cleanup_webrtc_session(session_id)
+    # Wait for any in-flight teardown or clean up prior active PeerConnection before rebinding
+    while True:
+        inflight = _get_inflight_cleanup(session_id)
+        if inflight is not None and inflight is not asyncio.current_task():
+            await asyncio.wait({inflight})
+            continue
+        if session_id in _active_peer_connections:
+            await _cleanup_webrtc_session(session_id)
+            continue
+        break
 
-    # 2. Initialize or fetch UnifiedSession under per-session serialization lock (fail-closed)
+    conn_id = uuid.uuid4().hex
+    session_generation = ""
+
+    # 2. Initialize or fetch UnifiedSession under per-session lock with atomic CAS ownership
     try:
         async with _get_session_lock(session_id):
-            session = session_store.get(session_id)
-            if not session:
-                default_lang = req_language if req_language in settings.SUPPORTED_LANGUAGES else "mr-IN"
-                session = UnifiedSession(
-                    session_id=session_id,
-                    default_language=default_lang,
-                    client_ip=client_ip
-                )
-            else:
-                session.last_active = time.time()
-            session.requested_language = req_language
-            session_store.save(session)
+            session = None
+            for attempt in range(4):
+                existing_sess = session_store.get(session_id)
+                if existing_sess is None:
+                    default_lang = req_language if req_language in settings.SUPPORTED_LANGUAGES else "mr-IN"
+                    candidate = UnifiedSession(
+                        session_id=session_id,
+                        default_language=default_lang,
+                        client_ip=client_ip,
+                    )
+                    exp_ver = 0
+                    exp_gen = candidate.generation_id
+                else:
+                    candidate = UnifiedSession.from_dict(existing_sess.to_dict())
+                    candidate.last_active = time.time()
+                    exp_ver = int(getattr(existing_sess, "state_version", 0) or 0)
+                    exp_gen = str(getattr(existing_sess, "generation_id", "") or "")
+
+                candidate.requested_language = req_language
+                candidate.extra_state["active_connection_id"] = conn_id
+                try:
+                    session_store.save_cas(
+                        candidate,
+                        expected_version=exp_ver,
+                        expected_generation=exp_gen,
+                    )
+                    session = candidate
+                    session_generation = candidate.generation_id
+                    break
+                except SessionConflictError:
+                    if attempt >= 3:
+                        raise
+    except SessionConflictError:
+        logger.warning(f"WebRTC offer rejected for session {session_id}: session concurrency conflict.")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Session state conflict; please retry.",
+        )
     except SessionStoreUnavailableError:
         logger.error(f"WebRTC offer rejected for session {session_id}: session store unavailable.")
         raise HTTPException(
@@ -271,6 +340,8 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         "inbound_receiver": None,
         "data_channel": None,
         "session": session,
+        "connection_id": conn_id,
+        "session_generation": session_generation,
         "start_time": time.time(),
         "turn_count": 0,
         "client_ip": client_ip,
@@ -286,18 +357,72 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
     def _send_dc_message(data: dict):
         _send_dc_message_safe(connection_meta, data)
 
+    async def _mutate_webrtc_cas(
+        mutator: Callable[[UnifiedSession], tuple[Any, bool]],
+        expected_epoch: Optional[int] = None,
+        max_attempts: int = 4,
+    ) -> tuple[Optional[UnifiedSession], Any, bool]:
+        """Executes a guarded WebRTC session mutation via bounded CAS retry."""
+        async with _get_session_lock(session_id):
+            for attempt in range(max_attempts):
+                if connection_meta.get("closed"):
+                    return None, None, False
+                if expected_epoch is not None and connection_meta.get("epoch", 0) != expected_epoch:
+                    return None, None, False
+
+                latest = session_store.get(session_id)
+                if latest is None:
+                    logger.info(f"WebRTC skipping mutation for {session_id}: session missing or deleted.")
+                    return None, None, False
+
+                if session_generation and str(getattr(latest, "generation_id", "") or "") != session_generation:
+                    logger.info(f"WebRTC skipping stale-generation mutation for {session_id}.")
+                    return None, None, False
+
+                owner_id = (latest.extra_state or {}).get("active_connection_id")
+                if owner_id and owner_id != conn_id:
+                    logger.info(
+                        f"WebRTC skipping superseded mutation for {session_id} (owned by newer connection)."
+                    )
+                    return None, None, False
+
+                working = UnifiedSession.from_dict(latest.to_dict())
+                working.last_active = time.time()
+                res, should_save = mutator(working)
+                if not should_save:
+                    connection_meta["session"] = latest
+                    return latest, res, False
+
+                exp_ver = int(getattr(latest, "state_version", 0) or 0)
+                exp_gen = str(getattr(latest, "generation_id", "") or "")
+                try:
+                    session_store.save_cas(
+                        working,
+                        expected_version=exp_ver,
+                        expected_generation=exp_gen,
+                    )
+                    connection_meta["session"] = working
+                    return working, res, True
+                except SessionConflictError:
+                    if attempt >= max_attempts - 1:
+                        raise
+        return None, None, False
+
     async def _handle_interrupt(expected_epoch: int):
         try:
-            async with _get_session_lock(session_id):
-                if connection_meta.get("closed") or connection_meta.get("epoch", 0) != expected_epoch:
-                    return
-                current_session = _load_latest_session(session_id, connection_meta)
-                current_session.interrupt()
-                session_store.save(current_session)
+            _, _, committed = await _mutate_webrtc_cas(
+                lambda s: (s.interrupt(), True),
+                expected_epoch=expected_epoch,
+            )
+            if not committed:
+                return
             _send_dc_message({"type": "interrupted", "status": "listening"})
         except SessionStoreUnavailableError:
             logger.error(f"WebRTC interrupt persistence failed for session {session_id}: session store unavailable.")
             _emit_session_store_unavailable(connection_meta, recover_status="listening")
+        except SessionConflictError:
+            logger.warning(f"WebRTC interrupt persistence conflict for session {session_id}.")
+            _emit_session_conflict(connection_meta, recover_status="listening")
         except Exception as ex:
             logger.error(f"WebRTC interrupt handler error for session {session_id}: {ex}")
 
@@ -315,14 +440,44 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                         tasks_to_await.append(task)
 
                 outbound_audio_track.flush(force=True)
-                current_session = _load_latest_session(session_id, connection_meta)
-                current_session.reset()
-                session_store.save(current_session)
-                context_engine.clear_context(current_session.session_id)
+                committed = False
+                for attempt in range(4):
+                    latest = session_store.get(session_id)
+                    if latest is None:
+                        return
+                    if session_generation and str(getattr(latest, "generation_id", "") or "") != session_generation:
+                        return
+                    owner_id = (latest.extra_state or {}).get("active_connection_id")
+                    if owner_id and owner_id != conn_id:
+                        return
+
+                    working = UnifiedSession.from_dict(latest.to_dict())
+                    working.reset()
+                    exp_ver = int(getattr(latest, "state_version", 0) or 0)
+                    exp_gen = str(getattr(latest, "generation_id", "") or "")
+                    try:
+                        session_store.save_cas(
+                            working,
+                            expected_version=exp_ver,
+                            expected_generation=exp_gen,
+                        )
+                        connection_meta["session"] = working
+                        committed = True
+                        break
+                    except SessionConflictError:
+                        if attempt >= 3:
+                            raise
+
+                if not committed:
+                    return
+                context_engine.clear_context(session_id)
             _send_dc_message({"type": "status", "status": "idle", "message": "Conversation reset."})
         except SessionStoreUnavailableError:
             logger.error(f"WebRTC reset persistence failed for session {session_id}: session store unavailable.")
             _emit_session_store_unavailable(connection_meta, recover_status="listening")
+        except SessionConflictError:
+            logger.warning(f"WebRTC reset persistence conflict for session {session_id}.")
+            _emit_session_conflict(connection_meta, recover_status="listening")
         except Exception as ex:
             logger.error(f"WebRTC reset handler error for session {session_id}: {ex}")
         finally:
@@ -398,20 +553,24 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
             return
 
-        # Step B: Persist accepted user turn under per-session lock before proceeding to response/LLM
+        # Step B: Persist accepted user turn under per-session lock with CAS before proceeding to response/LLM
         try:
-            async with _get_session_lock(session_id):
-                if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
-                    return
-                current_session = _load_latest_session(session_id, connection_meta)
-                curr_turn = current_session.add_user_message(normalized_query)
-                session_store.save(current_session)
-                connection_meta["turn_count"] = connection_meta.get("turn_count", 0) + 1
-                active_lang = current_session.current_language
-                history_snapshot = [dict(msg) for msg in current_session.history]
+            committed_session, curr_turn, committed = await _mutate_webrtc_cas(
+                lambda s: (s.add_user_message(normalized_query), True),
+                expected_epoch=turn_epoch,
+            )
+            if not committed or committed_session is None:
+                return
+            connection_meta["turn_count"] = connection_meta.get("turn_count", 0) + 1
+            active_lang = committed_session.current_language
+            history_snapshot = [dict(msg) for msg in committed_session.history]
         except SessionStoreUnavailableError:
             logger.error(f"WebRTC user turn persistence failed for session {session_id}: session store unavailable.")
             _emit_session_store_unavailable(connection_meta, recover_status="listening")
+            return
+        except SessionConflictError:
+            logger.warning(f"WebRTC user turn persistence conflict for session {session_id}.")
+            _emit_session_conflict(connection_meta, recover_status="listening")
             return
 
         _send_dc_message({
@@ -465,23 +624,29 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
 
         nlu_latency_ms = (time.perf_counter() - nlu_start) * 1000
 
-        # Step D: Re-validate turn state and persist assistant message under per-session lock
+        # Step D: Re-validate turn & connection ownership, and persist assistant message with CAS
+        def _apply_assistant_turn(s: UnifiedSession):
+            ok = s.add_assistant_message(response_text, curr_turn)
+            return ok, ok
+
         try:
-            async with _get_session_lock(session_id):
-                if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
-                    return
-                current_session = _load_latest_session(session_id, connection_meta)
-                appended = current_session.add_assistant_message(response_text, curr_turn)
-                if not appended:
-                    logger.info(
-                        f"WebRTC skipped stale/interrupted assistant turn {curr_turn} for session {session_id}."
-                    )
-                    return
-                session_store.save(current_session)
-                active_lang = current_session.current_language
+            committed_session, appended, committed = await _mutate_webrtc_cas(
+                _apply_assistant_turn,
+                expected_epoch=turn_epoch,
+            )
+            if not committed or not appended or committed_session is None:
+                logger.info(
+                    f"WebRTC skipped stale/interrupted/superseded assistant turn {curr_turn} for session {session_id}."
+                )
+                return
+            active_lang = committed_session.current_language
         except SessionStoreUnavailableError:
             logger.error(f"WebRTC assistant turn persistence failed for session {session_id}: session store unavailable.")
             _emit_session_store_unavailable(connection_meta, recover_status="listening")
+            return
+        except SessionConflictError:
+            logger.warning(f"WebRTC assistant turn persistence conflict for session {session_id}.")
+            _emit_session_conflict(connection_meta, recover_status="listening")
             return
 
         _send_dc_message({
@@ -651,18 +816,20 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                     return
 
                 if detected_lang and detected_lang in settings.SUPPORTED_LANGUAGES:
+                    def _apply_lang_switch(s: UnifiedSession):
+                        if detected_lang == s.current_language:
+                            return None, False
+                        prev = s.current_language
+                        s.current_language = detected_lang
+                        return prev, True
+
                     try:
-                        lang_switched = False
-                        prev_lang = None
-                        async with _get_session_lock(session_id):
-                            if connection_meta.get("closed") or connection_meta.get("epoch", 0) != turn_epoch:
-                                return
-                            current_session = _load_latest_session(session_id, connection_meta)
-                            if detected_lang != current_session.current_language:
-                                prev_lang = current_session.current_language
-                                current_session.current_language = detected_lang
-                                session_store.save(current_session)
-                                lang_switched = True
+                        lang_session, prev_lang, lang_switched = await _mutate_webrtc_cas(
+                            _apply_lang_switch,
+                            expected_epoch=turn_epoch,
+                        )
+                        if lang_session is None:
+                            return
                         if lang_switched:
                             logger.info(f"WebRTC language switched: {prev_lang} -> {detected_lang}")
                             _send_dc_message({
@@ -677,6 +844,10 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                             "session store unavailable."
                         )
                         _emit_session_store_unavailable(connection_meta, recover_status="listening")
+                        return
+                    except SessionConflictError:
+                        logger.warning(f"WebRTC language switch conflict for session {session_id}.")
+                        _emit_session_conflict(connection_meta, recover_status="listening")
                         return
 
                 if not transcript:
@@ -738,6 +909,10 @@ async def _cleanup_webrtc_session(session_id: str, expected_meta: Optional[Dict[
     """Safely closes PeerConnection, cleans media tracks, cancels tasks, and logs call metrics."""
     existing = _active_peer_connections.get(session_id)
     if existing is None:
+        if expected_meta is None:
+            inflight = _get_inflight_cleanup(session_id)
+            if inflight is not None and inflight is not asyncio.current_task():
+                await asyncio.wait({inflight})
         return
     if expected_meta is not None and existing is not expected_meta:
         return
@@ -750,67 +925,96 @@ async def _cleanup_webrtc_session(session_id: str, expected_meta: Optional[Dict[
     meta["closed"] = True
     meta["epoch"] = meta.get("epoch", 0) + 1
 
-    logger.info(f"Cleaning up WebRTC session {session_id}")
-
     current_task = asyncio.current_task()
-    tracked_tasks = [
-        task for task in list(meta.get("tasks") or ())
-        if task is not current_task and not task.done()
-    ]
-    for task in tracked_tasks:
-        task.cancel()
-    if tracked_tasks:
+    cleanup_loop = None
+    try:
+        cleanup_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        cleanup_loop = None
+
+    if cleanup_loop is not None and current_task is not None:
+        _inflight_cleanups.setdefault(cleanup_loop, {})[session_id] = current_task
+
+    try:
+        logger.info(f"Cleaning up WebRTC session {session_id}")
+
+        tracked_tasks = [
+            task for task in list(meta.get("tasks") or ())
+            if task is not current_task and not task.done()
+        ]
+        for task in tracked_tasks:
+            task.cancel()
+        if tracked_tasks:
+            try:
+                await asyncio.gather(*tracked_tasks, return_exceptions=True)
+            except Exception as exc:
+                logger.debug(f"Error awaiting cancelled WebRTC tasks for {session_id}: {exc}")
+
         try:
-            await asyncio.gather(*tracked_tasks, return_exceptions=True)
-        except Exception as exc:
-            logger.debug(f"Error awaiting cancelled WebRTC tasks for {session_id}: {exc}")
+            if meta.get("inbound_receiver"):
+                await meta["inbound_receiver"].stop()
+        except Exception as e:
+            logger.debug(f"Error during WebRTC inbound receiver stop: {e}")
 
-    try:
-        if meta.get("inbound_receiver"):
-            await meta["inbound_receiver"].stop()
-    except Exception as e:
-        logger.debug(f"Error during WebRTC inbound receiver stop: {e}")
-
-    try:
-        if meta.get("outbound_track"):
-            meta["outbound_track"].close()
-    except Exception as e:
-        logger.debug(f"Error during WebRTC outbound track close: {e}")
-
-    try:
-        if meta.get("pc"):
-            await meta["pc"].close()
-    except Exception as e:
-        logger.debug(f"Error during WebRTC peer connection close: {e}")
-
-    session_obj = meta.get("session")
-    if session_obj is not None:
         try:
-            async with _get_session_lock(session_id):
-                latest = session_store.get(session_id)
-                if latest is not None:
-                    latest.last_active = time.time()
-                    session_store.save(latest)
-        except SessionStoreUnavailableError:
-            logger.warning(f"WebRTC cleanup persistence skipped for {session_id}: session store unavailable.")
+            if meta.get("outbound_track"):
+                meta["outbound_track"].close()
+        except Exception as e:
+            logger.debug(f"Error during WebRTC outbound track close: {e}")
+
+        try:
+            if meta.get("pc"):
+                await meta["pc"].close()
+        except Exception as e:
+            logger.debug(f"Error during WebRTC peer connection close: {e}")
+
+        session_obj = meta.get("session")
+        if session_obj is not None:
+            try:
+                async with _get_session_lock(session_id):
+                    latest = session_store.get(session_id)
+                    expected_gen = meta.get("session_generation")
+                    expected_conn = meta.get("connection_id")
+                    if latest is not None:
+                        gen_ok = (not expected_gen) or (str(getattr(latest, "generation_id", "") or "") == expected_gen)
+                        conn_ok = (not expected_conn) or ((latest.extra_state or {}).get("active_connection_id") == expected_conn)
+                        if gen_ok and conn_ok:
+                            working = UnifiedSession.from_dict(latest.to_dict())
+                            working.last_active = time.time()
+                            session_store.save_cas(
+                                working,
+                                expected_version=int(getattr(latest, "state_version", 0) or 0),
+                                expected_generation=str(getattr(latest, "generation_id", "") or ""),
+                            )
+                        else:
+                            logger.info(
+                                f"WebRTC cleanup skipped obsolete storage touch for {session_id}: superseded by newer connection/generation."
+                            )
+            except (SessionStoreUnavailableError, SessionConflictError):
+                logger.warning(f"WebRTC cleanup persistence skipped for {session_id}: store unavailable or conflicted.")
+            except Exception as ex:
+                logger.debug(f"WebRTC cleanup storage touch failed for {session_id}: {ex}")
+
+        # Record completed call metrics into SQLite
+        try:
+            duration_sec = int(time.time() - meta.get("start_time", time.time()))
+            turns = meta.get("turn_count", 0)
+            call_storage.record_call(
+                call_id=f"webrtc-{session_id[:8]}",
+                provider="webrtc",
+                from_number="web_caller",
+                to_number="citylinc_webrtc",
+                status="completed",
+                duration_seconds=duration_sec,
+                transcription=f"WebRTC Voice Session ({turns} turns)"
+            )
         except Exception as ex:
-            logger.debug(f"WebRTC cleanup storage touch failed for {session_id}: {ex}")
-
-    # Record completed call metrics into SQLite
-    try:
-        duration_sec = int(time.time() - meta.get("start_time", time.time()))
-        turns = meta.get("turn_count", 0)
-        call_storage.record_call(
-            call_id=f"webrtc-{session_id[:8]}",
-            provider="webrtc",
-            from_number="web_caller",
-            to_number="citylinc_webrtc",
-            status="completed",
-            duration_seconds=duration_sec,
-            transcription=f"WebRTC Voice Session ({turns} turns)"
-        )
-    except Exception as ex:
-        logger.error(f"Error recording WebRTC call metrics: {ex}")
+            logger.error(f"Error recording WebRTC call metrics: {ex}")
+    finally:
+        if cleanup_loop is not None and current_task is not None:
+            loop_cleanups = _inflight_cleanups.get(cleanup_loop)
+            if loop_cleanups and loop_cleanups.get(session_id) is current_task:
+                loop_cleanups.pop(session_id, None)
 
 
 @router.post("/close/{session_id}")
