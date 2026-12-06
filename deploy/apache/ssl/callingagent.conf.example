@@ -1,0 +1,42 @@
+# CityLinc Calling Agent — cPanel EasyApache 4 HTTPS (ssl) Userdata Include
+# Place at:
+#   /etc/apache2/conf.d/userdata/ssl/2_4/<cpanel_user>/callingagent.sarafoodsnsk.com/callingagent.conf
+#
+# Important cPanel rules:
+# - Bare directives only: cPanel manages TLS certificates and outer vhost blocks automatically.
+# - Required Apache modules: mod_proxy, mod_proxy_http, mod_proxy_wstunnel, mod_rewrite, mod_ssl.
+# - Recommended Apache module: mod_headers (ea-apache24-mod_headers) for forwarded HTTPS headers.
+# - Required SELinux boolean on AlmaLinux 8: setsebool -P httpd_can_network_connect 1
+# - Upstream Docker production backend binds strictly to loopback 127.0.0.1:8000.
+
+# Preserve Host header (required by FastAPI TrustedHostMiddleware)
+ProxyPreserveHost On
+
+# Guard forwarded scheme/port headers in case mod_headers is toggled in EasyApache 4
+<IfModule mod_headers.c>
+    RequestHeader set X-Forwarded-Proto "https"
+    RequestHeader set X-Forwarded-Port "443"
+</IfModule>
+
+# Allow up to 15 MB audio/upload bodies and long-running voice WebSockets
+LimitRequestBody 15728640
+TimeOut 300
+ProxyTimeout 300
+
+# Route genuine WebSocket upgrades to ws://127.0.0.1:8000 BEFORE general HTTP ProxyPass "/".
+# Note: Only requests carrying Upgrade: websocket rewrite to ws://, so normal HTTP GET probes
+# (e.g. Exotel passthru HTTP fallback) continue to reach http://127.0.0.1:8000 cleanly.
+RewriteEngine On
+RewriteCond %{HTTP:Upgrade} =websocket [NC]
+RewriteCond %{HTTP:Connection} upgrade [NC]
+RewriteRule ^/(api/telephony/exotel/stream|ws/.*)$ ws://127.0.0.1:8000/$1 [P,L]
+
+ProxyPassReverse /api/telephony/exotel/stream ws://127.0.0.1:8000/api/telephony/exotel/stream
+ProxyPassReverse /ws/ ws://127.0.0.1:8000/ws/
+
+# Preserve AutoSSL / Let's Encrypt DCV files directly under DocumentRoot before catch-all proxy
+ProxyPass /.well-known !
+
+# Standard HTTP APIs, Voice Agent SPA (/), and Admin Console (/admin)
+ProxyPass / http://127.0.0.1:8000/ timeout=120
+ProxyPassReverse / http://127.0.0.1:8000/

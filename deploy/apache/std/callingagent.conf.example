@@ -1,0 +1,13 @@
+# CityLinc Calling Agent — cPanel EasyApache 4 HTTP (std) Userdata Include
+# Place at:
+#   /etc/apache2/conf.d/userdata/std/2_4/<cpanel_user>/callingagent.sarafoodsnsk.com/callingagent.conf
+#
+# Important cPanel rules:
+# - Bare directives only: cPanel wraps these inside its port-80 vhost block automatically.
+# - Preserves all AutoSSL / Let's Encrypt / DCV challenge paths under /.well-known/.
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/\.well-known/
+    RewriteRule ^ https://callingagent.sarafoodsnsk.com%{REQUEST_URI} [END,NE,R=301]
+</IfModule>
