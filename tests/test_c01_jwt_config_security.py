@@ -92,6 +92,7 @@ def test_c01_valid_secret_accepted_across_valid_environments():
 def test_c01_app_startup_fails_closed_without_secret_and_never_generates_deterministic_fallback():
     clean_env = {k: v for k, v in os.environ.items() if k != "ADMIN_JWT_SECRET"}
     clean_env["ENVIRONMENT"] = "development"
+    clean_env["CITYLINC_SKIP_DOTENV"] = "true"
     clean_env["ADMIN_JWT_SECRET"] = ""
     proc = subprocess.run(
         [sys.executable, "-c", "import backend.app.main"],

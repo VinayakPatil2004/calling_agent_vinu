@@ -163,8 +163,9 @@ def test_precheck_rejection_concurrent_attempts_safe(isolated_call_service):
 # ==============================================================================
 
 
-def test_anonymous_and_authenticated_websocket_disconnect_handling(patched_app_storage):
+def test_anonymous_and_authenticated_websocket_disconnect_handling(patched_app_storage, monkeypatch):
     _, storage = patched_app_storage
+    monkeypatch.setattr("backend.app.core.config.settings.ADMIN_TRUSTED_PROXY_IPS", ["testclient"])
     client = TestClient(app)
 
     # 1. Anonymous browser with public IP -> creates 'connected' row and MUST close on disconnect

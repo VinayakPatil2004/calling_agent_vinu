@@ -56,6 +56,7 @@ def test_m03_default_settings_do_not_inject_localhost_in_prod_or_staging():
     for env in ("production", "staging"):
         probe_env = dict(os.environ)
         probe_env["ENVIRONMENT"] = env
+        probe_env["CITYLINC_SKIP_DOTENV"] = "true"
         probe_env.pop("ALLOWED_ORIGINS", None)
         probe_env.pop("ALLOWED_HOSTS", None)
         proc = subprocess.run(

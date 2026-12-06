@@ -36,12 +36,13 @@ def client():
     return TestClient(app)
 
 
-def test_1_anonymous_web_rate_limiting_enforcement(client):
+def test_1_anonymous_web_rate_limiting_enforcement(client, monkeypatch):
     """
     Acceptance Criterion 1:
     Anonymous web client connecting without a phone number is limited to 5 sessions per day per IP.
     The 6th connection attempt is rejected with 4003 Daily Limit Exceeded.
     """
+    monkeypatch.setattr(settings, "ADMIN_TRUSTED_PROXY_IPS", ["testclient"])
     test_ip = "192.168.1.100"
     headers = {"x-forwarded-for": test_ip}
 

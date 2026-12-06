@@ -20,7 +20,12 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from backend.app.core.config import ROOT_DIR, settings, validate_webhook_auth_token
+from backend.app.core.config import (
+    ROOT_DIR,
+    settings,
+    validate_trusted_proxy_config,
+    validate_webhook_auth_token,
+)
 from backend.app.main import app
 from scripts.deployment_preflight import (
     check_environment_and_secrets,
@@ -175,22 +180,71 @@ class TestTask1WebhookAuthSecurity:
 
 
 class TestTask2ApacheDocumentation:
-    def test_apache_reference_and_guide_cover_modules_headers_ws_and_selinux(self):
-        conf = (ROOT_DIR / "deploy" / "apache" / "citylinc.conf.example").read_text(encoding="utf-8")
+    def test_apache_cpanel_userdata_includes_and_guide_cover_modules_headers_ws_and_selinux(self):
+        std_path = ROOT_DIR / "deploy" / "apache" / "std" / "callingagent.conf.example"
+        ssl_path = ROOT_DIR / "deploy" / "apache" / "ssl" / "callingagent.conf.example"
+        legacy_path = ROOT_DIR / "deploy" / "apache" / "citylinc.conf.example"
+
+        assert std_path.is_file(), "Missing HTTP std cPanel userdata snippet"
+        assert ssl_path.is_file(), "Missing HTTPS ssl cPanel userdata snippet"
+        assert not legacy_path.exists(), "Standalone VirtualHost example must be replaced by std/ssl includes"
+
+        std_conf = std_path.read_text(encoding="utf-8")
+        ssl_conf = ssl_path.read_text(encoding="utf-8")
         guide = (ROOT_DIR / "deploy" / "ALMALINUX_8_PRODUCTION_GUIDE.md").read_text(encoding="utf-8")
-        combined = conf + "\n" + guide
+
+        for snippet in (std_conf, ssl_conf):
+            assert "<VirtualHost" not in snippet
+            assert "SSLCertificateFile" not in snippet
+            assert "SSLCertificateKeyFile" not in snippet
+
+        assert "<IfModule mod_headers.c>" in ssl_conf
+        assert 'RequestHeader set X-Forwarded-Proto "https"' in ssl_conf
+        assert "ProxyPreserveHost On" in ssl_conf
+        assert "ProxyTimeout 300" in ssl_conf
+        assert "RewriteCond %{REQUEST_URI} !^/\\.well-known/" in std_conf
+        assert "ProxyPass /.well-known !" in ssl_conf
+        assert ssl_conf.index("ProxyPass /.well-known !") < ssl_conf.index("ProxyPass / http://127.0.0.1:8000/")
+        assert ssl_conf.index("RewriteRule") < ssl_conf.index("ProxyPass / http://127.0.0.1:8000/")
+
+        from dotenv import dotenv_values
+
+        prod_ex_vals = dotenv_values(ROOT_DIR / ".env.production.example")
+        assert "172.16.0.0/12" not in (prod_ex_vals.get("ADMIN_TRUSTED_PROXY_IPS") or "")
+        assert prod_ex_vals.get("ADMIN_TRUSTED_PROXY_IPS") == "127.0.0.1"
+        assert prod_ex_vals.get("FORWARDED_ALLOW_IPS") == "127.0.0.1"
+        assert "172.16.0.0/12`" not in guide.replace("never use `*` or `172.16.0.0/12`", "")
+
+        combined = std_conf + "\n" + ssl_conf + "\n" + guide
         for required_item in (
             "mod_proxy",
             "mod_proxy_http",
             "mod_proxy_wstunnel",
-            "ProxyPreserveHost On",
-            'X-Forwarded-Proto "https"',
+            "mod_rewrite",
+            "mod_ssl",
+            "mod_headers",
+            "/etc/apache2/conf.d/userdata/std/2_4/",
+            "/etc/apache2/conf.d/userdata/ssl/2_4/",
+            "/scripts/rebuildhttpdconf",
+            "/scripts/restartsrv_httpd",
+            "--env-file .env.production",
             "/api/telephony/exotel/stream",
             "ws://127.0.0.1:8000",
-            "ProxyTimeout 300",
             "httpd_can_network_connect",
         ):
             assert required_item in combined, f"Missing Apache/cPanel guidance item: {required_item}"
+
+        assert "dnf -y install nginx" not in guide
+        assert "systemctl enable --now nginx" not in guide
+
+        root_ex = (ROOT_DIR / ".env.example").read_text(encoding="utf-8")
+        backend_ex = (ROOT_DIR / "backend" / ".env.example").read_text(encoding="utf-8")
+        for stale_var in ("TELEPHONY_WEBHOOK_SECRET", "SERVER_HOST", "SERVER_PORT"):
+            assert stale_var not in root_ex
+            assert stale_var not in backend_ex
+        for expected_var in ("CALL_RECORDS_DB_PATH", "VOICELINK_AUTH_TOKEN", "ADMIN_JWT_SECRET", "POLICY_ADMIN_API_KEY"):
+            assert expected_var in root_ex
+            assert expected_var in backend_ex
 
 
 class TestTask3And4PostgresAndPreflight:
@@ -277,3 +331,83 @@ class TestTask3And4PostgresAndPreflight:
 
         stg = yaml.safe_load((ROOT_DIR / "docker-compose.staging.yml").read_text(encoding="utf-8"))
         assert "version" not in stg
+
+
+class TestPhase152SecurityRemediation:
+    def test_websocket_untrusted_peer_cannot_spoof_xff_and_trusted_proxy_uses_rightmost_hop(self, monkeypatch):
+        from backend.app.orchestrator.conversation_manager import conversation_manager
+
+        client = TestClient(app)
+
+        # 1. Untrusted peer ("testclient" not in ADMIN_TRUSTED_PROXY_IPS) cannot spoof X-Forwarded-For
+        monkeypatch.setattr(settings, "ADMIN_TRUSTED_PROXY_IPS", [])
+        with client.websocket_connect(
+            "/ws/conversation",
+            headers={"x-forwarded-for": "198.51.100.250"},
+        ) as ws_untrusted:
+            ready = ws_untrusted.receive_json()
+            assert ready["type"] == "ready"
+            sess = conversation_manager.get_session(ready["session_id"])
+            assert sess is not None
+            assert sess.client_ip == "testclient"
+
+        # 2. Trusted proxy walks X-Forwarded-For right-to-left skipping trusted hops (ignores forged leftmost IP)
+        monkeypatch.setattr(settings, "ADMIN_TRUSTED_PROXY_IPS", ["testclient"])
+        with client.websocket_connect(
+            "/ws/conversation",
+            headers={"x-forwarded-for": "203.0.113.9, 198.51.100.77"},
+        ) as ws_trusted:
+            ready_trusted = ws_trusted.receive_json()
+            assert ready_trusted["type"] == "ready"
+            sess_trusted = conversation_manager.get_session(ready_trusted["session_id"])
+            assert sess_trusted is not None
+            assert sess_trusted.client_ip == "198.51.100.77"
+
+    def test_uvicorn_forwarded_allow_ips_configured_and_wildcards_rejected(self):
+        dockerfile_prod = (ROOT_DIR / "Dockerfile.prod").read_text(encoding="utf-8")
+        assert "--proxy-headers" in dockerfile_prod
+        assert "--forwarded-allow-ips" in dockerfile_prod
+        assert "${FORWARDED_ALLOW_IPS:-127.0.0.1}" in dockerfile_prod
+
+        prod_compose = yaml.safe_load((ROOT_DIR / "docker-compose.prod.yml").read_text(encoding="utf-8"))
+        backend_env = prod_compose["services"]["citylinc-backend"]["environment"]
+        assert "FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1}" in backend_env
+
+        for bad in ("*", "0.0.0.0/0", "::/0"):
+            with pytest.raises(ValueError, match="ADMIN_TRUSTED_PROXY_IPS"):
+                validate_trusted_proxy_config([bad], "127.0.0.1")
+            with pytest.raises(ValueError, match="FORWARDED_ALLOW_IPS"):
+                validate_trusted_proxy_config(["127.0.0.1"], f"127.0.0.1,{bad}")
+
+        validate_trusted_proxy_config(["127.0.0.1"], "127.0.0.1")
+
+        # Production startup must fail closed if FORWARDED_ALLOW_IPS=* is supplied
+        env_bad = os.environ.copy()
+        env_bad["CITYLINC_SKIP_DOTENV"] = "true"
+        env_bad["ENVIRONMENT"] = "production"
+        env_bad["SESSION_STORE_BACKEND"] = "redis"
+        env_bad["REDIS_URL"] = "redis://:SafeHexRedisPass123456@127.0.0.1:6379/0"
+        env_bad["POLICY_ADMIN_API_KEY"] = "PolicyAdminKey_9a8b7c6d5e4f3210"
+        env_bad["ADMIN_JWT_SECRET"] = "9a8b7c6d5e4f3210fedcba9876543210_JwtK9xQ"
+        env_bad["VOICELINK_AUTH_TOKEN"] = "ProdVoiceLinkToken_9a8b7c6d5e4f3210"
+        env_bad["ALLOWED_ORIGINS"] = "https://callingagent.sarafoodsnsk.com"
+        env_bad["ALLOWED_HOSTS"] = "callingagent.sarafoodsnsk.com,127.0.0.1"
+        env_bad["FORWARDED_ALLOW_IPS"] = "*"
+        proc = subprocess.run(
+            [sys.executable, "-c", "import backend.app.main"],
+            cwd=str(ROOT_DIR),
+            env=env_bad,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode != 0
+        assert "FORWARDED_ALLOW_IPS" in (proc.stdout + proc.stderr)
+
+    def test_placeholder_detection_blocks_hyphen_and_underscore_prefixes(self, monkeypatch):
+        for fake_sarvam in ("your-sarvam-api-key-here", "your_sarvam_api_key_here"):
+            monkeypatch.setattr(settings, "SARVAM_API_KEY", fake_sarvam)
+            assert settings.has_sarvam_key is False
+        for fake_gemini in ("your-gemini-api-key-here", "your_gemini_api_key_here"):
+            monkeypatch.setattr(settings, "GEMINI_API_KEY", fake_gemini)
+            assert settings.has_gemini_key is False
