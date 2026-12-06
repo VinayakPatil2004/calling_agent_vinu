@@ -81,6 +81,20 @@ def isolated_test_db(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolated_default_call_limits(monkeypatch):
+    """
+    Ensures tests enforce standard operational call limits (3/day, 180s)
+    independently of developer-local overrides in backend/.env.
+    """
+    from backend.app.services.call_restriction_service import call_restriction_service
+
+    monkeypatch.setattr(settings, "MAX_CONNECTED_CALLS_PER_DAY", 3)
+    monkeypatch.setattr(settings, "MAX_CALL_DURATION_SECONDS", 180)
+    monkeypatch.setattr(call_restriction_service, "max_daily_calls", 3)
+    monkeypatch.setattr(call_restriction_service, "max_duration_sec", 180)
+
+
+@pytest.fixture(autouse=True)
 def mock_sarvam_tts(monkeypatch):
     """
     Mocks tts_client.synthesize across all unit and integration tests.

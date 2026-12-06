@@ -26,6 +26,7 @@ services:
       - "8000:8000"
     environment:
       - ENVIRONMENT=staging
+      - SESSION_STORE_BACKEND=redis
       - REDIS_URL=redis://:${REDIS_PASSWORD}@citylinc-redis:6379/0
       - ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000
       - POLICY_ADMIN_API_KEY=${POLICY_ADMIN_API_KEY:?POLICY_ADMIN_API_KEY environment variable must be set}

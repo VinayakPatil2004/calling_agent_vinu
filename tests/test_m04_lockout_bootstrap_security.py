@@ -73,6 +73,8 @@ def test_m04_preseeded_default_bootstrap_credential_rejected_in_prod_staging_and
     monkeypatch.setattr(settings, "POLICY_ADMIN_API_KEY", "P" * 24)
     monkeypatch.setattr(settings, "ALLOWED_ORIGINS", ["https://admin.citylinc.in"])
     monkeypatch.setattr(settings, "ALLOWED_HOSTS", ["admin.citylinc.in"])
+    monkeypatch.setattr(settings, "SESSION_STORE_BACKEND", "redis")
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://:M04SafeHexPass1234abcd@127.0.0.1:6379/0")
     monkeypatch.setattr(settings, "ADMIN_BOOTSTRAP_PASSWORD", "RotatedStrongBootstrapPass#2026!")
 
     for restricted_env in ("production", "staging"):

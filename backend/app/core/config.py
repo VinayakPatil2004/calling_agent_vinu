@@ -5,8 +5,10 @@ Loads configuration from backend/.env and system environment.
 import hashlib
 import ipaddress
 import os
+import re
 from pathlib import Path
 from typing import List, Optional, Tuple
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 # Base paths
@@ -14,14 +16,35 @@ APP_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = APP_DIR.parent
 ROOT_DIR = BACKEND_DIR.parent
 
-# Load .env files in priority order: backend/.env, then root .env
+# Load .env files in priority order: backend/.env, then root .env.
+# In production/staging process environments (e.g. Docker Compose / systemd),
+# process environment variables MUST remain authoritative and must never be
+# overridden by stray local .env files.
 backend_env = BACKEND_DIR / ".env"
 root_env = ROOT_DIR / ".env"
 
-if backend_env.exists():
-    load_dotenv(backend_env, override=True)
-if root_env.exists():
-    load_dotenv(root_env, override=False)
+
+def load_environment_files(
+    backend_env_path: Optional[Path] = None,
+    root_env_path: Optional[Path] = None,
+) -> str:
+    """
+    Loads backend and root dotenv files while keeping production/staging process env authoritative.
+    Returns the active lowercased process ENVIRONMENT check mode.
+    """
+    b_path = backend_env if backend_env_path is None else backend_env_path
+    r_path = root_env if root_env_path is None else root_env_path
+    process_env = (os.getenv("ENVIRONMENT", "") or "").strip().lower()
+    is_restricted_process_env = process_env in ("production", "staging")
+
+    if b_path and b_path.exists():
+        load_dotenv(b_path, override=not is_restricted_process_env)
+    if r_path and r_path.exists():
+        load_dotenv(r_path, override=False)
+    return (os.getenv("ENVIRONMENT", "development") or "development").strip().lower()
+
+
+load_environment_files()
 
 class Settings:
     """Runtime configuration settings."""
@@ -336,6 +359,70 @@ def ip_matches_allowlist(candidate_ip: str, entries: List[str]) -> bool:
         except ValueError:
             continue
     return False
+
+
+_REDIS_URL_SAFE_PW_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
+_REDIS_PW_PLACEHOLDERS = ("replace_in_vault", "change_me", "changeme", "your_", "placeholder", "example")
+
+
+def validate_redis_password_safety(password: Optional[str], min_length: int = 12) -> Tuple[bool, str]:
+    """
+    Validates REDIS_PASSWORD without exposing its value.
+    Enforces URL-safe unreserved characters so Compose unescaped interpolation
+    into redis://:${REDIS_PASSWORD}@host:port/db cannot corrupt URL parsing.
+    """
+    val = (password or "").strip()
+    if not val:
+        return False, "REDIS_PASSWORD is missing or empty."
+    if len(val) < min_length:
+        return False, f"REDIS_PASSWORD must be at least {min_length} characters."
+    lowered = val.lower()
+    if any(p in lowered for p in _REDIS_PW_PLACEHOLDERS):
+        return False, "REDIS_PASSWORD matches an insecure placeholder."
+    if not _REDIS_URL_SAFE_PW_RE.fullmatch(val):
+        return (
+            False,
+            "REDIS_PASSWORD contains URL-unsafe characters; use hexadecimal or [A-Za-z0-9._~-] only.",
+        )
+    return True, "REDIS_PASSWORD passes URL-safety validation."
+
+
+def validate_redis_url_safety(redis_url: Optional[str], *, require_password: bool = False) -> Tuple[bool, str]:
+    """
+    Safely validates REDIS_URL structure and credential safety without leaking secrets.
+    """
+    raw = (redis_url or "").strip()
+    if not raw:
+        return False, "REDIS_URL is missing or empty."
+    if any(ch.isspace() for ch in raw):
+        return False, "REDIS_URL contains invalid whitespace."
+    if "://" not in raw:
+        return False, "REDIS_URL is missing a scheme separator."
+
+    _, after_scheme = raw.split("://", 1)
+    authority = after_scheme.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if authority.count("@") > 1:
+        return False, "REDIS_URL contains malformed or unescaped '@' in authority."
+
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return False, "REDIS_URL could not be safely parsed."
+
+    if parsed.scheme not in ("redis", "rediss"):
+        return False, "REDIS_URL must use 'redis://' or 'rediss://' scheme."
+    if not parsed.hostname:
+        return False, "REDIS_URL must include a non-empty hostname."
+    if port is not None and not (1 <= port <= 65535):
+        return False, "REDIS_URL specifies an out-of-range port."
+
+    if require_password:
+        ok_pw, reason_pw = validate_redis_password_safety(parsed.password)
+        if not ok_pw:
+            return False, f"REDIS_URL credential invalid: {reason_pw}"
+
+    return True, "REDIS_URL is valid and safe."
 
 
 settings = Settings()
