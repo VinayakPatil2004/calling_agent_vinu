@@ -14,14 +14,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python layered requirements
-COPY requirements-base.txt requirements-webrtc.txt requirements-redis.txt requirements-prod.txt /app/
+COPY requirements-base.txt requirements-webrtc.txt requirements-redis.txt requirements-audio-fallbacks.txt requirements-prod.txt /app/
 RUN pip install --no-cache-dir -r requirements-prod.txt
 
 # Copy application source code
 COPY . /app
 
-# Create non-root application user for container runtime security
-RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+# Create persistent subdirectories and non-root application user (UID 1000)
+RUN mkdir -p /app/data/sqlite /app/data/tts_cache /app/logs /app/backend/app/static/audio_cache \
+    && useradd -m -u 1000 appuser \
+    && chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 8000

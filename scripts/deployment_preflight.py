@@ -30,18 +30,38 @@ def check_git_state() -> Tuple[bool, str]:
 
 
 def check_required_files() -> Tuple[bool, str]:
-    """Validates existence of required core transit and policy datasets."""
+    """Validates existence of required core transit, policy datasets, and configured SQLite storage path."""
+    from backend.app.core.config import settings, validate_sqlite_storage_path
+
     required = [
         ROOT_DIR / "data" / "citylinc_policies.json",
         ROOT_DIR / "data" / "stops_master.json",
-        ROOT_DIR / "data" / "citylinc.db",
+        ROOT_DIR / "data" / "raw" / "routes" / "all_routes_stops.json",
+        ROOT_DIR / "data" / "raw" / "timetables" / "citylinc_timetables.json",
         ROOT_DIR / "backend" / "app" / "main.py",
         ROOT_DIR / "backend" / "app" / "core" / "config.py",
     ]
     missing = [str(f.relative_to(ROOT_DIR)) for f in required if not f.exists()]
     if missing:
         return False, f"Missing critical files: {', '.join(missing)}"
-    return True, f"All {len(required)} critical runtime files present"
+
+    db_path = Path(settings.CALL_RECORDS_DB_PATH)
+    db_norm = str(db_path).replace("\\", "/")
+    if db_norm.startswith("/app/data/sqlite") and not Path("/app").exists():
+        # Host preflight prior to container boot: verify Compose/Dockerfile volume alignment
+        prod_compose = (ROOT_DIR / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        prod_dockerfile = (ROOT_DIR / "Dockerfile.prod").read_text(encoding="utf-8")
+        if ":/app/data/sqlite" not in prod_compose or "/app/data/sqlite" not in prod_dockerfile:
+            return False, "Container SQLite mount /app/data/sqlite missing from docker-compose.prod.yml or Dockerfile.prod."
+        storage_note = f"container SQLite target={db_norm} (Docker named volume aligned)"
+    else:
+        try:
+            validate_sqlite_storage_path(db_path, require_existing=settings.SQLITE_REQUIRE_EXISTING_DB)
+        except Exception as exc:
+            return False, f"SQLite storage path validation failed: {exc}"
+        storage_note = f"SQLite storage validated ({db_path.name})"
+
+    return True, f"All {len(required)} critical runtime files present; {storage_note}"
 
 
 def check_disk_space(min_free_mb: int = 500) -> Tuple[bool, str]:
@@ -201,10 +221,111 @@ def check_redis_and_session_config(
     return True, f"SessionStore: redis (Compose {target_compose.name} & REDIS_PASSWORD validated)"
 
 
+def check_postgres_and_replication_config(
+    database_url: Optional[str] = None,
+    *,
+    check_connectivity: Optional[bool] = None,
+    timeout_seconds: float = 3.0,
+) -> Tuple[bool, str]:
+    """
+    Validates optional PostgreSQL replication config and driver compatibility without
+    exposing credentials. Explicitly distinguishes authoritative SQLite storage from
+    optional best-effort Postgres write replication, and never claims live Postgres
+    connectivity/schema is verified without an executed SELECT 1 probe.
+    """
+    import importlib.util
+    from urllib.parse import urlsplit
+    from backend.app.core.config import settings
+    from backend.app.database.call_storage import _resolve_sqlalchemy_postgres_url
+
+    raw_url = (settings.DATABASE_URL if database_url is None else (database_url or "")).strip()
+    require_pg = os.getenv("POSTGRES_REQUIRED", "false").strip().lower() == "true"
+
+    if not raw_url:
+        if require_pg:
+            return False, "POSTGRES_REQUIRED=true but DATABASE_URL is unset."
+        return True, "PostgreSQL replication: UNSET (optional best-effort replication; SQLite is authoritative)"
+
+    if "[YOUR-PASSWORD]" in raw_url:
+        return False, "DATABASE_URL contains unresolved [YOUR-PASSWORD] placeholder."
+
+    if any(ch.isspace() for ch in raw_url):
+        return False, "DATABASE_URL contains invalid whitespace."
+
+    try:
+        parsed = urlsplit(raw_url)
+    except ValueError:
+        return False, "DATABASE_URL could not be safely parsed."
+
+    allowed_schemes = ("postgres", "postgresql", "postgresql+psycopg2", "postgresql+psycopg")
+    if parsed.scheme not in allowed_schemes:
+        return False, f"DATABASE_URL scheme '{parsed.scheme or 'unset'}' is not a PostgreSQL URL."
+    if not parsed.hostname:
+        return False, "DATABASE_URL must specify a non-empty hostname."
+
+    port_suffix = f":{parsed.port}" if parsed.port else ""
+    redacted_target = f"{parsed.scheme}://{parsed.hostname}{port_suffix}{parsed.path or ''}"
+
+    if importlib.util.find_spec("sqlalchemy") is None:
+        return False, "SQLAlchemy package is missing for PostgreSQL replication."
+
+    has_psycopg3 = importlib.util.find_spec("psycopg") is not None
+    has_psycopg2 = importlib.util.find_spec("psycopg2") is not None
+    if not has_psycopg3 and not has_psycopg2:
+        return False, "PostgreSQL driver missing: neither psycopg nor psycopg2 is installed."
+
+    resolved_url = _resolve_sqlalchemy_postgres_url(raw_url)
+    driver_label = "psycopg" if "psycopg2" not in resolved_url and has_psycopg3 else "psycopg2"
+
+    run_live_probe = (
+        os.getenv("PREFLIGHT_CHECK_DB_CONNECTIVITY", "false").strip().lower() == "true"
+        if check_connectivity is None
+        else bool(check_connectivity)
+    )
+    if not run_live_probe:
+        return (
+            True,
+            f"PostgreSQL replication: CONFIGURED (SQLite authoritative; driver={driver_label}; "
+            f"target={redacted_target}; live connectivity & schema NOT VERIFIED)",
+        )
+
+    try:
+        from sqlalchemy import create_engine, text
+
+        eng = create_engine(
+            resolved_url,
+            pool_pre_ping=True,
+            connect_args={"connect_timeout": max(1, int(timeout_seconds))},
+        )
+        try:
+            with eng.connect() as conn:
+                val = conn.execute(text("SELECT 1")).scalar()
+                if val != 1:
+                    return False, f"PostgreSQL probe returned unexpected scalar for {redacted_target}."
+        finally:
+            eng.dispose()
+    except Exception as exc:
+        return (
+            False,
+            f"PostgreSQL live connectivity probe failed for {redacted_target} ({type(exc).__name__}).",
+        )
+
+    return (
+        True,
+        f"PostgreSQL replication: SELECT 1 verified (SQLite authoritative; driver={driver_label}; "
+        f"target={redacted_target}; table schema sync remains best-effort)",
+    )
+
+
 def check_environment_and_secrets() -> Tuple[bool, str]:
     """Audits required configuration parameters without leaking values."""
     from backend.app.core.admin_auth import assert_no_default_bootstrap_credentials_in_restricted_env
-    from backend.app.core.config import resolve_allowed_hosts, resolve_cors_settings, settings
+    from backend.app.core.config import (
+        resolve_allowed_hosts,
+        resolve_cors_settings,
+        settings,
+        validate_webhook_auth_token,
+    )
 
     checks = []
     # 1. Supported languages
@@ -240,6 +361,27 @@ def check_environment_and_secrets() -> Tuple[bool, str]:
     if not ok_redis:
         return False, redis_details
     checks.append(redis_details)
+
+    # 2b. Webhook Authentication (fail-closed in production when required)
+    wh_token = settings.effective_voicelink_auth_token
+    if settings.ENVIRONMENT == "production" and settings.WEBHOOK_AUTH_REQUIRED:
+        ok_wh, wh_msg = validate_webhook_auth_token(wh_token)
+        if not ok_wh:
+            return False, f"Telephony webhook auth invalid: {wh_msg}"
+        checks.append("Webhook Auth: CONFIGURED (fail-closed production)")
+    elif wh_token:
+        ok_wh, wh_msg = validate_webhook_auth_token(wh_token)
+        if not ok_wh and settings.WEBHOOK_AUTH_REQUIRED:
+            return False, f"Telephony webhook auth invalid: {wh_msg}"
+        checks.append("Webhook Auth: CONFIGURED")
+    else:
+        checks.append("Webhook Auth: UNSET (non-prod open mode)")
+
+    # 2c. Authoritative SQLite vs Optional PostgreSQL Replication Config
+    ok_pg, pg_details = check_postgres_and_replication_config()
+    if not ok_pg:
+        return False, pg_details
+    checks.append(pg_details)
 
     # 3. Call Restrictions
     daily_limit = settings.MAX_CONNECTED_CALLS_PER_DAY
@@ -280,6 +422,7 @@ def run_all_preflight_checks() -> bool:
         ("Partition Disk Space", check_disk_space),
         ("Network Port Verification", check_port_availability),
         ("Environment & Secret Gates", check_environment_and_secrets),
+        ("Database & Replication", check_postgres_and_replication_config),
         ("Transit & Policy Datasets", check_dataset_integrity),
     ]
 

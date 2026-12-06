@@ -32,7 +32,7 @@ RUN pip install --no-cache-dir -r requirements-prod.txt
 COPY . /app
 COPY --from=frontend-builder /build_src/backend/app/static/admin /app/backend/app/static/admin
 
-RUN mkdir -p /app/data/tts_cache /app/logs /app/backend/app/static/audio_cache \
+RUN mkdir -p /app/data/sqlite /app/data/tts_cache /app/logs /app/backend/app/static/audio_cache \
     && useradd -m -u 1000 appuser \
     && chown -R appuser:appuser /app
 

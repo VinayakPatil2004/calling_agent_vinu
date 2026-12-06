@@ -1,11 +1,9 @@
-version: '3.8'
-
 services:
   citylinc-redis:
     image: redis:7-alpine
     container_name: citylinc-staging-redis
     # Security: Zero host port exposure. Redis is accessible strictly over internal Docker network.
-    command: redis-server --requirepass "${REDIS_PASSWORD:?REDIS_PASSWORD environment variable must be set}" --appendonly yes
+    command: redis-server --requirepass "${REDIS_PASSWORD:?REDIS_PASSWORD environment variable must be set}" --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 5s
@@ -28,13 +26,18 @@ services:
       - ENVIRONMENT=staging
       - SESSION_STORE_BACKEND=redis
       - REDIS_URL=redis://:${REDIS_PASSWORD}@citylinc-redis:6379/0
+      - CALL_RECORDS_DB_PATH=${CALL_RECORDS_DB_PATH:-/app/data/sqlite/call_records.db}
       - ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1,citylinc-staging-backend}
       - POLICY_ADMIN_API_KEY=${POLICY_ADMIN_API_KEY:?POLICY_ADMIN_API_KEY environment variable must be set}
+      - ADMIN_JWT_SECRET=${ADMIN_JWT_SECRET:?ADMIN_JWT_SECRET environment variable must be set}
       - SARVAM_API_KEY=${SARVAM_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
     depends_on:
       citylinc-redis:
         condition: service_healthy
+    volumes:
+      - sqlite_staging_data:/app/data/sqlite
     command: ["python", "-m", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
     restart: unless-stopped
     networks:
@@ -46,3 +49,4 @@ networks:
 
 volumes:
   redis_staging_data:
+  sqlite_staging_data:

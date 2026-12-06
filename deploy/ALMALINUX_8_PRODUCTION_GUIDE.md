@@ -71,7 +71,29 @@ Edit `.env.production` and set:
 
 ---
 
-## 4. Configure Nginx + Issue SSL Certificate
+## 4. Configure Reverse Proxy + Issue SSL Certificate
+
+Option A (Standalone AlmaLinux 8 Nginx): follow steps below.
+Option B (**Apache / cPanel EasyApache 4 VPS**, e.g. `callingagent.sarafoodsnsk.com`):
+- Ensure required modules are loaded (`httpd -M | grep -E 'proxy_module|proxy_http|proxy_wstunnel|rewrite|headers|ssl'`):
+  - `mod_proxy`
+  - `mod_proxy_http`
+  - `mod_proxy_wstunnel`
+  - `mod_rewrite`
+  - `mod_headers`
+  - `mod_ssl`
+- Verify SELinux allows Apache to proxy upstream to Docker loopback `127.0.0.1:8000`:
+  ```bash
+  getsebool httpd_can_network_connect
+  setsebool -P httpd_can_network_connect 1
+  ```
+- Apply the VirtualHost directives in [`deploy/apache/citylinc.conf.example`](apache/citylinc.conf.example) via cPanel Custom VirtualHost Includes (`std` / `ssl`), ensuring:
+  - `ProxyPreserveHost On` (required by FastAPI `TrustedHostMiddleware`)
+  - `RequestHeader set X-Forwarded-Proto "https"` and `RequestHeader set X-Forwarded-Port "443"` (with `ADMIN_TRUSTED_PROXY_IPS=127.0.0.1,172.16.0.0/12`)
+  - WebSocket upgrade rules (`mod_proxy_wstunnel` -> `ws://127.0.0.1:8000/...`) for `/ws/` and `/api/telephony/exotel/stream` placed **before** general `ProxyPass /`
+  - `ProxyTimeout 300` and `TimeOut 300` so long Exotel/VoiceLink calls do not drop mid-stream
+
+### Nginx Option (Standalone AlmaLinux 8):
 
 Point your domain DNS (`A` record) to your VPS public IP first, then bootstrap HTTP-only Nginx so Certbot can issue your TLS certificate cleanly:
 
