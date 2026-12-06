@@ -16,6 +16,7 @@ from backend.app.core.config import (
     resolve_allowed_hosts,
     resolve_cors_settings,
     settings,
+    validate_trusted_proxy_config,
     validate_webhook_auth_token,
 )
 from backend.app.core.admin_auth import (
@@ -51,6 +52,12 @@ def _enforce_startup_security_gates():
                 "Configure a strong VOICELINK_AUTH_TOKEN or TELEPHONY_AUTH_TOKEN (>= 16 characters), "
                 "or set WEBHOOK_AUTH_REQUIRED=false only if telephony webhooks are disabled."
             )
+
+    if settings.ENVIRONMENT in ("production", "staging"):
+        validate_trusted_proxy_config(
+            list(settings.ADMIN_TRUSTED_PROXY_IPS),
+            settings.FORWARDED_ALLOW_IPS,
+        )
 
     cors_origins, cors_allow_credentials = resolve_cors_settings(
         settings.ENVIRONMENT,

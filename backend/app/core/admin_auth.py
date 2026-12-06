@@ -484,7 +484,7 @@ def _normalize_ip_candidate(candidate: str) -> Optional[str]:
         return None
 
 
-def extract_client_ip(request: Optional[Request]) -> Optional[str]:
+def extract_client_ip(request: Optional[Any]) -> Optional[str]:
     """
     Extracts client IP safely:
     Only inspects X-Forwarded-For / X-Real-IP when the immediate peer IP belongs to

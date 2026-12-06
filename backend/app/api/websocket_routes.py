@@ -9,6 +9,7 @@ import logging
 import time
 from typing import Optional, Tuple
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from backend.app.core.admin_auth import extract_client_ip
 from backend.app.core.config import settings
 from backend.app.integrations.sarvam.stt import stt_client
 from backend.app.integrations.sarvam.tts import tts_client
@@ -176,11 +177,8 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
         call_registered = True
     else:
-        # Phase 4.1: Enforce daily session limit and duration cap for anonymous web users
-        client_ip = (
-            websocket.headers.get("x-forwarded-for", "").split(",")[0].strip()
-            or (websocket.client.host if websocket.client else "127.0.0.1")
-        )
+        # Phase 4.1 / 15.2: Enforce daily session limit using trusted-proxy-verified client IP
+        client_ip = extract_client_ip(websocket) or "127.0.0.1"
         if session.client_ip != client_ip:
             try:
                 session, _ = conversation_manager.mutate_and_save(

@@ -33,6 +33,9 @@ def load_environment_files(
     Loads backend and root dotenv files while keeping production/staging process env authoritative.
     Returns the active lowercased process ENVIRONMENT check mode.
     """
+    if backend_env_path is None and root_env_path is None:
+        if (os.getenv("CITYLINC_SKIP_DOTENV", "") or "").strip().lower() == "true":
+            return (os.getenv("ENVIRONMENT", "development") or "development").strip().lower()
     b_path = backend_env if backend_env_path is None else backend_env_path
     r_path = root_env if root_env_path is None else root_env_path
     process_env = (os.getenv("ENVIRONMENT", "") or "").strip().lower()
@@ -273,6 +276,7 @@ class Settings:
     ADMIN_TRUSTED_PROXY_IPS: List[str] = [
         x.strip() for x in os.getenv("ADMIN_TRUSTED_PROXY_IPS", "").split(",") if x.strip()
     ]
+    FORWARDED_ALLOW_IPS: str = (os.getenv("FORWARDED_ALLOW_IPS", "127.0.0.1") or "127.0.0.1").strip()
     # Loopback / ops bastion IPs exempt from cross-IP global account lockout DoS (still per-IP & pair limited)
     ADMIN_LOGIN_BREAKGLASS_ALLOW_IPS: List[str] = [
         x.strip() for x in os.getenv("ADMIN_LOGIN_BREAKGLASS_ALLOW_IPS", "127.0.0.1,::1").split(",") if x.strip()
@@ -409,12 +413,16 @@ class Settings:
     @property
     def has_sarvam_key(self) -> bool:
         """Returns True if a Sarvam API key is configured."""
-        return bool(self.SARVAM_API_KEY and len(self.SARVAM_API_KEY) > 8 and not self.SARVAM_API_KEY.startswith("your_"))
+        val = (self.SARVAM_API_KEY or "").strip()
+        lowered = val.lower()
+        return bool(val and len(val) > 8 and not lowered.startswith(("your_", "your-")))
 
     @property
     def has_gemini_key(self) -> bool:
         """Returns True if a Google Gemini API key is configured."""
-        return bool(self.GEMINI_API_KEY and len(self.GEMINI_API_KEY) > 8 and not self.GEMINI_API_KEY.startswith("your_"))
+        val = (self.GEMINI_API_KEY or "").strip()
+        lowered = val.lower()
+        return bool(val and len(val) > 8 and not lowered.startswith(("your_", "your-")))
 
     @property
     def has_any_llm_key(self) -> bool:
@@ -585,6 +593,27 @@ def validate_webhook_auth_token(token: Optional[str], min_length: int = 16) -> T
     if any(p in lowered for p in _WEBHOOK_TOKEN_PLACEHOLDERS):
         return False, "webhook auth token matches an insecure placeholder policy."
     return True, "Webhook auth token passes safety validation."
+
+
+def validate_trusted_proxy_config(
+    admin_trusted_proxies: List[str],
+    forwarded_allow_ips: str,
+) -> None:
+    """
+    Fail-closed guard ensuring restricted environments never trust wildcard ('*')
+    or all-IPv4/IPv6 ('0.0.0.0/0', '::/0') forwarded proxy sources.
+    """
+    unsafe_tokens = {"*", "0.0.0.0/0", "::/0"}
+    for entry in admin_trusted_proxies or []:
+        if (entry or "").strip() in unsafe_tokens:
+            raise ValueError(
+                "[Security] Startup rejected: Wildcard/global CIDR is not permitted in ADMIN_TRUSTED_PROXY_IPS."
+            )
+    for token in (forwarded_allow_ips or "").split(","):
+        if token.strip() in unsafe_tokens:
+            raise ValueError(
+                "[Security] Startup rejected: Wildcard/global CIDR is not permitted in FORWARDED_ALLOW_IPS."
+            )
 
 
 settings = Settings()
