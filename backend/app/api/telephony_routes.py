@@ -4,6 +4,7 @@ Handles incoming call screening, daily rate limit enforcement (3 calls/day in IS
 answering events, and automatic 180-second duration termination.
 Supports both JSON and Form-encoded payloads (Exotel / Twilio / Dograh standard).
 """
+import hmac
 import logging
 from typing import Optional, Dict, Any
 from fastapi import APIRouter, Request, Header, HTTPException, Response
@@ -22,13 +23,29 @@ router = APIRouter(prefix="/api/telephony", tags=["Telephony"])
 
 
 def _verify_webhook_auth(auth_header: Optional[str]) -> bool:
-    """Verifies telephony provider authorization header if configured."""
-    if not settings.TELEPHONY_AUTH_TOKEN:
-        return True  # If no auth token configured, permit internal / open test webhooks
+    """
+    Verifies telephony provider authorization header.
+    Production fails closed if no token is configured; local dev permits open
+    test webhooks only when WEBHOOK_AUTH_REQUIRED is False and no token is set.
+    """
+    token_configured = (settings.TELEPHONY_AUTH_TOKEN or settings.VOICELINK_AUTH_TOKEN or "").strip()
+    env_norm = (settings.ENVIRONMENT or "").strip().lower()
+    auth_required = env_norm == "production" or bool(getattr(settings, "WEBHOOK_AUTH_REQUIRED", False))
+
+    if not token_configured:
+        if auth_required:
+            logger.warning(
+                "[Telephony] Rejecting unauthenticated webhook in %s mode: telephony token not configured.",
+                env_norm or "restricted",
+            )
+            return False
+        return True
     if not auth_header:
         return False
-    token = auth_header.replace("Bearer ", "").strip()
-    return token == settings.TELEPHONY_AUTH_TOKEN
+    token = auth_header.replace("Bearer ", "").replace("Token ", "").strip()
+    if not token:
+        return False
+    return hmac.compare_digest(token, token_configured)
 
 
 async def _extract_webhook_payload(request: Request) -> Dict[str, Any]:

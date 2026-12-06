@@ -5,17 +5,47 @@ Guarantees race-free daily call counting and idempotent lifecycle auditing.
 """
 import os
 import json
+import time
+import random
 import sqlite3
 import uuid
 import logging
+import importlib.util
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from typing import Tuple, Optional, Dict, List, Any
 
-from backend.app.core.config import settings
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+from backend.app.core.config import (
+    settings,
+    validate_sqlite_parent_dir,
+    validate_sqlite_storage_path,
+)
 from backend.app.services.timezone_utils import get_utc_now, get_ist_business_date
 
 logger = logging.getLogger("citylinc.database")
+
+
+def _resolve_sqlalchemy_postgres_url(database_url: str) -> str:
+    """
+    Normalizes PostgreSQL SQLAlchemy URLs across SQLAlchemy 2.0 (psycopg2 default)
+    and SQLAlchemy 2.1+ (psycopg v3 default) when psycopg2-binary is installed.
+    """
+    url = (database_url or "").strip()
+    if not url:
+        return url
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        has_psycopg3 = importlib.util.find_spec("psycopg") is not None
+        has_psycopg2 = importlib.util.find_spec("psycopg2") is not None
+        if not has_psycopg3 and has_psycopg2:
+            url = "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
 
 
 def _parse_utc_iso(ts_str: Optional[str]) -> Optional[datetime]:
@@ -84,17 +114,24 @@ class CallStorageEngine:
             return "abandoned"
         return "completed"
 
-    def __init__(self, db_path: Optional[Path] = None):
+    def __init__(self, db_path: Optional[Path] = None, require_existing: Optional[bool] = None):
         self.is_custom_test_db = db_path is not None
-        self.db_path = db_path or settings.CALL_RECORDS_DB_PATH
+        self._init_settings_db_path = Path(settings.CALL_RECORDS_DB_PATH)
+        self.db_path = Path(db_path) if db_path is not None else self._init_settings_db_path
+        self._require_existing_db = (
+            bool(settings.SQLITE_REQUIRE_EXISTING_DB)
+            if require_existing is None
+            else bool(require_existing)
+        )
         self.database_url = settings.DATABASE_URL
         self._pg_engine = None
 
         if not self.is_custom_test_db and self.database_url and "postgres" in self.database_url and "[YOUR-PASSWORD]" not in self.database_url:
             try:
                 from sqlalchemy import create_engine
+                resolved_pg_url = _resolve_sqlalchemy_postgres_url(self.database_url)
                 self._pg_engine = create_engine(
-                    self.database_url,
+                    resolved_pg_url,
                     pool_size=5,
                     max_overflow=10,
                     pool_pre_ping=True,
@@ -120,23 +157,95 @@ class CallStorageEngine:
 
     def _get_connection(self) -> sqlite3.Connection:
         """Returns a configured SQLite connection with WAL mode and 30s busy timeout."""
-        conn = sqlite3.connect(
-            str(self.db_path),
-            timeout=30.0,
-            check_same_thread=False
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        db_path_obj = Path(self.db_path)
+        if getattr(self, "_require_existing_db", False) and not db_path_obj.exists():
+            raise FileNotFoundError(
+                f"[Storage] Expected existing SQLite database at '{db_path_obj}' is unavailable; "
+                "refusing to silently create an empty replacement database."
+            )
+        last_exc: Optional[Exception] = None
+        for attempt in range(12):
+            conn: Optional[sqlite3.Connection] = None
+            try:
+                conn = sqlite3.connect(
+                    str(self.db_path),
+                    timeout=30.0,
+                    check_same_thread=False
+                )
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=30000;")
+                mode_row = conn.execute("PRAGMA journal_mode;").fetchone()
+                curr_mode = str(mode_row[0]).lower() if mode_row else ""
+                if curr_mode != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                conn.execute("PRAGMA foreign_keys=ON;")
+                return conn
+            except sqlite3.OperationalError as exc:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 11:
+                    last_exc = exc
+                    time.sleep(0.05 + random.uniform(0.01, 0.08) * (attempt + 1))
+                    continue
+                raise
+        raise last_exc  # pragma: no cover
 
-    def _ensure_db_initialized(self) -> None:
-        """Creates the required tables and indexes if they do not exist."""
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = self._get_connection()
+    def _ensure_db_initialized(self, require_existing: Optional[bool] = None) -> None:
+        """Creates required tables/indexes once safely across concurrent worker startups."""
+        self.db_path = Path(self.db_path)
+        validate_sqlite_parent_dir(self.db_path)
+        effective_require_existing = (
+            getattr(self, "_require_existing_db", False)
+            if require_existing is None
+            else bool(require_existing)
+        )
+        lock_file = None
+        if fcntl is not None:
+            lock_path = self.db_path.with_name(f"{self.db_path.name}.init.lock")
+            lock_file = open(lock_path, "a+", encoding="utf-8")
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
-            with conn:
+            validate_sqlite_storage_path(
+                self.db_path,
+                require_existing=effective_require_existing,
+            )
+            last_exc: Optional[Exception] = None
+            for attempt in range(12):
+                conn = None
+                try:
+                    conn = self._get_connection()
+                    self._create_schema_and_migrations(conn)
+                    return
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if ("locked" in msg or "busy" in msg) and attempt < 11:
+                        last_exc = exc
+                        time.sleep(0.05 + random.uniform(0.01, 0.08) * (attempt + 1))
+                        continue
+                    raise
+                finally:
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+            if last_exc is not None:
+                raise last_exc
+        finally:
+            if lock_file is not None:
+                try:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                finally:
+                    lock_file.close()
+
+    def _create_schema_and_migrations(self, conn: sqlite3.Connection) -> None:
+        """Creates the required tables and indexes inside an active transaction."""
+        with conn:
                 # 1. Daily call counters table
                 conn.execute("""
                 CREATE TABLE IF NOT EXISTS daily_call_counters (
@@ -605,8 +714,6 @@ class CallStorageEngine:
                     for col_name, col_type in col_defs:
                         if col_name not in present_cols:
                             conn.execute(f"ALTER TABLE {tbl_name} ADD COLUMN {col_name} {col_type};")
-        finally:
-            conn.close()
 
     def get_connected_count(self, caller_hash: str, ist_date: str) -> int:
         """Returns the current connected call count for a caller on a given IST date."""

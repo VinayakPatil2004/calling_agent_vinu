@@ -12,13 +12,60 @@ import time
 
 START_TIME = time.time()
 
-from backend.app.core.config import resolve_allowed_hosts, resolve_cors_settings, settings
+from backend.app.core.config import (
+    resolve_allowed_hosts,
+    resolve_cors_settings,
+    settings,
+    validate_webhook_auth_token,
+)
 from backend.app.core.admin_auth import (
     assert_no_default_bootstrap_credentials_in_restricted_env,
     ensure_bootstrap_admin,
     mask_pii_text,
 )
 from backend.app.core.logging import get_correlation_id, logger
+
+
+def _enforce_startup_security_gates():
+    """Fail-closed environment, secret, webhook auth, CORS, and TrustedHost gates prior to service init."""
+    if not settings.is_valid_environment:
+        raise ValueError(
+            f"[Security] Startup rejected: Unrecognized ENVIRONMENT '{settings.ENVIRONMENT}'. "
+            f"Expected one of: {', '.join(settings.VALID_ENVIRONMENTS)}."
+        )
+
+    _ = settings.effective_admin_jwt_secret
+
+    if settings.ENVIRONMENT in ("production", "staging"):
+        if settings.is_insecure_admin_key:
+            raise ValueError(
+                "[Security] Startup rejected: Missing or insecure POLICY_ADMIN_API_KEY in production/staging environment. "
+                "Configure a strong, random key (>= 16 characters) without dummy placeholders in secret store."
+            )
+
+    if settings.ENVIRONMENT == "production" and settings.WEBHOOK_AUTH_REQUIRED:
+        ok_wh, wh_reason = validate_webhook_auth_token(settings.effective_voicelink_auth_token)
+        if not ok_wh:
+            raise ValueError(
+                f"[Security] Startup rejected: Missing or insecure telephony webhook token ({wh_reason}). "
+                "Configure a strong VOICELINK_AUTH_TOKEN or TELEPHONY_AUTH_TOKEN (>= 16 characters), "
+                "or set WEBHOOK_AUTH_REQUIRED=false only if telephony webhooks are disabled."
+            )
+
+    cors_origins, cors_allow_credentials = resolve_cors_settings(
+        settings.ENVIRONMENT,
+        list(settings.ALLOWED_ORIGINS),
+    )
+    trusted_hosts = resolve_allowed_hosts(
+        settings.ENVIRONMENT,
+        list(settings.ALLOWED_HOSTS),
+    )
+    if "*" in cors_origins or not cors_origins:
+        logger.warning("[Security] Non-production CORS running without strict explicit origin allowlist.")
+    return cors_origins, cors_allow_credentials, trusted_hosts
+
+
+_STARTUP_CORS_ORIGINS, _STARTUP_CORS_CREDENTIALS, _STARTUP_TRUSTED_HOSTS = _enforce_startup_security_gates()
 from backend.app.api.admin import admin_router
 from backend.app.api.rest_routes import router as api_router
 from backend.app.api.websocket_routes import router as ws_router
@@ -110,44 +157,17 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
         content={"detail": "Internal server error", "correlation_id": corr_id},
     )
 
-# Environment & Secret Startup Gates: fail closed on invalid ENVIRONMENT or insecure secrets
-if not settings.is_valid_environment:
-    raise ValueError(
-        f"[Security] Startup rejected: Unrecognized ENVIRONMENT '{settings.ENVIRONMENT}'. "
-        f"Expected one of: {', '.join(settings.VALID_ENVIRONMENTS)}."
-    )
-
-_ = settings.effective_admin_jwt_secret
-
-if settings.ENVIRONMENT in ("production", "staging"):
-    if settings.is_insecure_admin_key:
-        raise ValueError(
-            "[Security] Startup rejected: Missing or insecure POLICY_ADMIN_API_KEY in production/staging environment. "
-            "Configure a strong, random key (>= 16 characters) without dummy placeholders in secret store."
-        )
-
-# CORS & Host Header Validation: fail-closed in production and staging (M-03)
-cors_origins, cors_allow_credentials = resolve_cors_settings(
-    settings.ENVIRONMENT,
-    list(settings.ALLOWED_ORIGINS),
-)
-trusted_hosts = resolve_allowed_hosts(
-    settings.ENVIRONMENT,
-    list(settings.ALLOWED_HOSTS),
-)
-if "*" in cors_origins or not cors_origins:
-    logger.warning("[Security] Non-production CORS running without strict explicit origin allowlist.")
-
+# CORS & Host Header Validation enforced fail-closed at startup above (M-03)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=cors_origins,
-    allow_credentials=cors_allow_credentials,
+    allow_origins=_STARTUP_CORS_ORIGINS,
+    allow_credentials=_STARTUP_CORS_CREDENTIALS,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 app.add_middleware(
     TrustedHostMiddleware,
-    allowed_hosts=trusted_hosts,
+    allowed_hosts=_STARTUP_TRUSTED_HOSTS,
 )
 
 # Register API, WebSocket, Location, Transit, Telephony & Admin Routers
@@ -295,7 +315,7 @@ async def health_ready():
 
 @app.get("/health/dependencies")
 async def health_dependencies():
-    """Dependency probe: verifies bounded health of Redis, speech, telephony, and GTFS dependencies."""
+    """Dependency probe: verifies bounded health of Redis, session store, speech, telephony, and GTFS dependencies."""
     redis_details = {
         "status": "degraded",
         "connected": False,
@@ -326,24 +346,116 @@ async def health_dependencies():
         redis_details["status"] = "unavailable"
         redis_details["error"] = "Redis dependency probe failed"
 
+    # Also verify active SessionStore (including RedisSessionStore.health_check & is_degraded)
+    inferred_backend = "unknown"
+    session_store_details: Dict[str, Any] = {
+        "status": "healthy",
+        "backend": inferred_backend,
+        "is_degraded": False,
+        "latency_ms": None,
+    }
+    try:
+        from backend.app.orchestrator.conversation_manager import conversation_manager
+        from backend.app.services.session_store import session_store as default_session_store
+
+        active_store = getattr(conversation_manager, "store", None) or default_session_store
+        inferred_backend = (
+            "redis"
+            if type(active_store).__name__ == "RedisSessionStore" or hasattr(active_store, "redis_url")
+            else "sqlite"
+            if hasattr(active_store, "db_path")
+            else "memory"
+        )
+        sh = (
+            active_store.health_check(timeout_seconds=1.5)
+            if hasattr(active_store, "health_check")
+            else {
+                "status": "unhealthy" if getattr(active_store, "is_degraded", False) else "healthy",
+                "backend": inferred_backend,
+                "is_degraded": bool(getattr(active_store, "is_degraded", False)),
+                "latency_ms": None,
+            }
+        )
+        sh_backend = str(sh.get("backend") or inferred_backend)
+        sh_status_raw = str(sh.get("status") or "healthy").lower()
+        sh_degraded = bool(sh.get("is_degraded", False) or getattr(active_store, "is_degraded", False))
+        if sh_status_raw == "unhealthy":
+            ss_status = "unavailable"
+        elif sh_degraded or sh_status_raw == "degraded":
+            ss_status = "degraded"
+        else:
+            ss_status = "healthy"
+
+        session_store_details = {
+            "status": ss_status,
+            "backend": sh_backend,
+            "is_degraded": sh_degraded,
+            "latency_ms": sh.get("latency_ms"),
+        }
+        if sh.get("max_connections") is not None:
+            session_store_details["max_connections"] = sh.get("max_connections")
+        if ss_status != "healthy":
+            session_store_details["error"] = (
+                "Session store dependency unavailable"
+                if ss_status == "unavailable"
+                else "Session store dependency degraded"
+            )
+
+        if sh_backend == "redis" and ss_status != "healthy":
+            redis_details["is_degraded"] = True
+            if ss_status == "unavailable":
+                redis_details["status"] = "unavailable"
+                redis_details["connected"] = False
+                redis_details.setdefault("error", "Session store dependency unavailable")
+            elif redis_details["status"] == "healthy":
+                redis_details["status"] = "degraded"
+    except Exception as ex:
+        logger.warning("[HealthDependencies] Session store probe failed: %s", mask_pii_text(str(ex)))
+        session_store_details = {
+            "status": "unavailable",
+            "backend": inferred_backend,
+            "is_degraded": True,
+            "latency_ms": None,
+            "error": "Session store dependency probe failed",
+        }
+        if inferred_backend == "redis":
+            redis_details["status"] = "unavailable"
+            redis_details["connected"] = False
+            redis_details.setdefault("error", "Session store dependency probe failed")
+        elif redis_details["status"] != "unavailable":
+            redis_details["status"] = "degraded"
+        redis_details["is_degraded"] = True
+
     speech_status = "healthy" if settings.has_sarvam_key else "degraded"
     telephony_status = "healthy"
     gtfs_status = "healthy" if len(knowledge_service.routes_by_id) > 0 else "degraded"
 
     redis_summary_status = redis_details["status"]
-    overall = "healthy" if (redis_summary_status == "healthy" and speech_status == "healthy" and gtfs_status == "healthy") else "degraded"
+    session_store_summary_status = session_store_details["status"]
+    overall = (
+        "healthy"
+        if (
+            redis_summary_status == "healthy"
+            and session_store_summary_status == "healthy"
+            and speech_status == "healthy"
+            and gtfs_status == "healthy"
+        )
+        else "degraded"
+    )
     return {
         "status": overall,
         "service": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "checks": {
             "redis": redis_summary_status,
+            "session_store": session_store_summary_status,
             "speech_provider": speech_status,
             "telephony": telephony_status,
             "gtfs_dataset": gtfs_status
         },
         "dependencies": {
             "redis": redis_details,
+            "session_store": session_store_details,
             "speech": {"status": speech_status, "provider": "sarvam_ai", "configured": settings.has_sarvam_key},
             "gtfs": {"status": gtfs_status, "routes_loaded": len(knowledge_service.routes_by_id), "timetables_loaded": len(knowledge_service.timetables)}
         }

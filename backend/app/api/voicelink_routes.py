@@ -13,6 +13,7 @@ Implements the exact VoiceLink WebSocket Media Streams protocol:
 import io
 import os
 import re
+import hmac
 import time
 import base64
 import json
@@ -169,32 +170,43 @@ async def stream_pcma_chunks_with_jitter_buffer(
 
 def _verify_voicelink_auth(request: Request, auth_header: Optional[str] = None) -> bool:
     """
-    Verifies VoiceLink request authentication against VOICELINK_AUTH_TOKEN.
+    Verifies VoiceLink request authentication against VOICELINK_AUTH_TOKEN / TELEPHONY_AUTH_TOKEN.
     Checks:
-    1. Query parameter: ?token=...
-    2. Header: Authorization: Bearer ... or X-VoiceLink-Token: ...
-    Fails closed if VOICELINK_AUTH_TOKEN is configured and credentials do not match.
+    1. Query parameter: ?token=... or ?api_key=...
+    2. Header: Authorization: Bearer ... or Token ...
+    3. Header: X-VoiceLink-Token: ... or X-Api-Key: ...
+    Production fails closed if no token is configured (blank tokens NEVER enable
+    unauthenticated production webhooks). Non-production preserves local dev open webhooks
+    only when WEBHOOK_AUTH_REQUIRED is False and no token is configured.
     """
-    token_configured = settings.VOICELINK_AUTH_TOKEN
+    token_configured = settings.effective_voicelink_auth_token
+    env_norm = (settings.ENVIRONMENT or "").strip().lower()
+    auth_required = env_norm == "production" or bool(getattr(settings, "WEBHOOK_AUTH_REQUIRED", False))
+
     if not token_configured:
-        # Reject unauthenticated requests in production; if not set, require it or log warning
+        if auth_required:
+            logger.warning(
+                "[VoiceLink] Rejecting unauthenticated webhook in %s mode: webhook token not configured.",
+                env_norm or "restricted",
+            )
+            return False
         return True
 
     # 1. Check query parameters
-    query_token = request.query_params.get("token") or request.query_params.get("api_key")
-    if query_token and query_token.strip() == token_configured:
+    query_token = (request.query_params.get("token") or request.query_params.get("api_key") or "").strip()
+    if query_token and hmac.compare_digest(query_token, token_configured):
         return True
 
     # 2. Check Authorization header
     auth = auth_header or request.headers.get("authorization")
     if auth:
         clean_auth = auth.replace("Bearer ", "").replace("Token ", "").strip()
-        if clean_auth == token_configured:
+        if clean_auth and hmac.compare_digest(clean_auth, token_configured):
             return True
 
     # 3. Check custom provider header
-    custom_header = request.headers.get("x-voicelink-token") or request.headers.get("x-api-key")
-    if custom_header and custom_header.strip() == token_configured:
+    custom_header = (request.headers.get("x-voicelink-token") or request.headers.get("x-api-key") or "").strip()
+    if custom_header and hmac.compare_digest(custom_header, token_configured):
         return True
 
     return False

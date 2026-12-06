@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -45,6 +46,119 @@ def load_environment_files(
 
 
 load_environment_files()
+
+
+def resolve_call_records_db_path(raw_path: Optional[str] = None) -> Path:
+    """
+    Resolves the SQLite database file path from CALL_RECORDS_DB_PATH or preserves
+    the default ROOT_DIR / 'data' / 'call_records.db' for local development and tests.
+    Rejects empty, in-memory URIs, or existing directories.
+    """
+    candidate = os.getenv("CALL_RECORDS_DB_PATH", "") if raw_path is None else raw_path
+    val = (candidate or "").strip()
+    if not val:
+        return ROOT_DIR / "data" / "call_records.db"
+    if val == ":memory:" or val.lower().startswith("file::memory:"):
+        raise ValueError("[Storage] CALL_RECORDS_DB_PATH cannot be an in-memory SQLite database.")
+    parsed = Path(val).expanduser()
+    if not parsed.is_absolute():
+        parsed = ROOT_DIR / parsed
+    if parsed.exists() and parsed.is_dir():
+        raise ValueError(
+            f"[Storage] CALL_RECORDS_DB_PATH '{parsed}' points to a directory; expected a file path."
+        )
+    return parsed
+
+
+def validate_sqlite_parent_dir(db_path: Path) -> Path:
+    """
+    Ensures the target SQLite file path is not a directory and that its parent
+    directory exists (or can be created) and is writable by the runtime user.
+    """
+    if not isinstance(db_path, Path):
+        db_path = Path(db_path)
+
+    db_str = str(db_path).strip()
+    if not db_str or db_str == ":memory:" or db_str.lower().startswith("file::memory:"):
+        raise ValueError("[Storage] SQLite database path cannot be empty or in-memory.")
+
+    if db_path.exists() and db_path.is_dir():
+        raise IsADirectoryError(
+            f"[Storage] Configured SQLite path '{db_path}' is a directory; expected a database file path."
+        )
+
+    parent_dir = db_path.parent
+    if parent_dir.exists() and not parent_dir.is_dir():
+        raise NotADirectoryError(
+            f"[Storage] Parent path '{parent_dir}' for SQLite DB '{db_path}' is not a directory."
+        )
+
+    try:
+        parent_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"[Storage] SQLite storage directory '{parent_dir}' is unavailable or cannot be created: {exc}"
+        ) from exc
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w+b",
+            dir=parent_dir,
+            prefix=".sqlite_write_probe_",
+            delete=True,
+        ):
+            pass
+    except OSError as exc:
+        raise PermissionError(
+            f"[Storage] SQLite storage directory '{parent_dir}' is not writable by runtime user: {exc}"
+        ) from exc
+
+    return parent_dir
+
+
+def validate_sqlite_storage_path(db_path: Path, *, require_existing: bool = False) -> Path:
+    """
+    Validates SQLite directory creation, write permissions, and database presence safety.
+    Refuses to silently create an empty replacement DB when orphaned WAL/SHM files exist
+    or when an existing persistent database is expected (require_existing=True).
+    """
+    if not isinstance(db_path, Path):
+        db_path = Path(db_path)
+
+    validate_sqlite_parent_dir(db_path)
+
+    wal_path = db_path.with_name(f"{db_path.name}-wal")
+    shm_path = db_path.with_name(f"{db_path.name}-shm")
+
+    if not db_path.exists():
+        if wal_path.exists() or shm_path.exists():
+            raise RuntimeError(
+                f"[Storage] Refusing to silently create an empty SQLite database at '{db_path}': "
+                "orphaned WAL/SHM files exist without the main database file."
+            )
+        if require_existing:
+            raise FileNotFoundError(
+                f"[Storage] Expected existing SQLite database at '{db_path}' is unavailable; "
+                "refusing to silently create an empty replacement database."
+            )
+        return db_path
+
+    try:
+        with open(db_path, "r+b"):
+            pass
+    except OSError as exc:
+        raise PermissionError(
+            f"[Storage] Existing SQLite database '{db_path}' is not writable: {exc}"
+        ) from exc
+
+    if require_existing and db_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"[Storage] Existing SQLite database '{db_path}' is 0 bytes; "
+            "refusing to treat empty file as valid persistent storage."
+        )
+
+    return db_path
+
 
 class Settings:
     """Runtime configuration settings."""
@@ -95,14 +209,23 @@ class Settings:
     MAX_CALL_DURATION_SECONDS: int = int(os.getenv("MAX_CALL_DURATION_SECONDS", "180"))
     CALL_LIMIT_RESET_TIMEZONE: str = os.getenv("CALL_LIMIT_RESET_TIMEZONE", "Asia/Kolkata")
     TELEPHONY_AUTH_TOKEN: str = os.getenv("TELEPHONY_AUTH_TOKEN", "").strip()
-    VOICELINK_AUTH_TOKEN: str = os.getenv("VOICELINK_AUTH_TOKEN", os.getenv("TELEPHONY_AUTH_TOKEN", "")).strip()
+    VOICELINK_AUTH_TOKEN: str = (
+        os.getenv("VOICELINK_AUTH_TOKEN") or os.getenv("TELEPHONY_AUTH_TOKEN") or ""
+    ).strip()
+    WEBHOOK_AUTH_REQUIRED: bool = (
+        os.getenv("WEBHOOK_AUTH_REQUIRED", "").strip().lower() in ("true", "1", "yes")
+        if os.getenv("WEBHOOK_AUTH_REQUIRED", "").strip()
+        else (os.getenv("ENVIRONMENT", "development").strip().lower() == "production")
+    )
     VOICELINK_INBOUND_DID: str = os.getenv("VOICELINK_INBOUND_DID", "919484957050").strip()
     EXOTEL_ACCOUNT_SID: str = os.getenv("EXOTEL_ACCOUNT_SID", "").strip()
     EXOTEL_API_KEY: str = os.getenv("EXOTEL_API_KEY", "").strip()
     EXOTEL_API_TOKEN: str = os.getenv("EXOTEL_API_TOKEN", "").strip()
     EXOTEL_SUBDOMAIN: str = os.getenv("EXOTEL_SUBDOMAIN", "api.exotel.com").strip()
     DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
-    CALL_RECORDS_DB_PATH: Path = ROOT_DIR / "data" / "call_records.db"
+    DEFAULT_CALL_RECORDS_DB_PATH: Path = ROOT_DIR / "data" / "call_records.db"
+    CALL_RECORDS_DB_PATH: Path = resolve_call_records_db_path()
+    SQLITE_REQUIRE_EXISTING_DB: bool = os.getenv("SQLITE_REQUIRE_EXISTING_DB", "false").lower() == "true"
 
     # Security & Administration
     POLICY_ADMIN_API_KEY: str = os.getenv("POLICY_ADMIN_API_KEY", "").strip()
@@ -174,6 +297,14 @@ class Settings:
     PILOT_DID: str = os.getenv("PILOT_DID", "02532990001").strip()
     PILOT_MAX_CONCURRENCY: int = int(os.getenv("PILOT_MAX_CONCURRENCY", "2"))
     PILOT_WHITELIST: str = os.getenv("PILOT_WHITELIST", "").strip()
+
+    @property
+    def effective_voicelink_auth_token(self) -> str:
+        """
+        Resolves telephony webhook shared secret with explicit VOICELINK_AUTH_TOKEN precedence
+        and TELEPHONY_AUTH_TOKEN fallback (including when VOICELINK_AUTH_TOKEN is blank).
+        """
+        return (self.VOICELINK_AUTH_TOKEN or self.TELEPHONY_AUTH_TOKEN or "").strip()
 
     @property
     def has_policy_admin_key(self) -> bool:
@@ -423,6 +554,37 @@ def validate_redis_url_safety(redis_url: Optional[str], *, require_password: boo
             return False, f"REDIS_URL credential invalid: {reason_pw}"
 
     return True, "REDIS_URL is valid and safe."
+
+
+_WEBHOOK_TOKEN_PLACEHOLDERS = (
+    "replace_in_vault",
+    "change_me",
+    "changeme",
+    "your_",
+    "your-",
+    "placeholder",
+    "example",
+    "admin123",
+    "secret",
+    "password",
+    "dummy",
+)
+
+
+def validate_webhook_auth_token(token: Optional[str], min_length: int = 16) -> Tuple[bool, str]:
+    """
+    Validates telephony webhook shared secret without ever echoing the token value.
+    Rejects empty, short, or placeholder strings.
+    """
+    val = (token or "").strip()
+    if not val:
+        return False, "VOICELINK_AUTH_TOKEN / TELEPHONY_AUTH_TOKEN is missing or blank."
+    if len(val) < min_length:
+        return False, f"webhook auth token must be at least {min_length} characters."
+    lowered = val.lower()
+    if any(p in lowered for p in _WEBHOOK_TOKEN_PLACEHOLDERS):
+        return False, "webhook auth token matches an insecure placeholder policy."
+    return True, "Webhook auth token passes safety validation."
 
 
 settings = Settings()

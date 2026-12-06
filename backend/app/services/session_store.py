@@ -239,6 +239,15 @@ class SessionStoreInterface(ABC):
         """Clears all sessions."""
         pass
 
+    def health_check(self, timeout_seconds: float = 2.0) -> Dict[str, Any]:
+        """Returns structured store health telemetry without raising."""
+        return {
+            "status": "unhealthy" if getattr(self, "is_degraded", False) else "healthy",
+            "backend": "custom",
+            "is_degraded": bool(getattr(self, "is_degraded", False)),
+            "last_error": None,
+        }
+
 
 class InMemoryTTLSessionStore(SessionStoreInterface):
     """
@@ -348,6 +357,19 @@ class InMemoryTTLSessionStore(SessionStoreInterface):
         with self._lock:
             self._store.clear()
 
+    def health_check(self, timeout_seconds: float = 2.0) -> Dict[str, Any]:
+        """Returns structured in-memory session store health telemetry."""
+        with self._lock:
+            active_count = len(self._store)
+        return {
+            "status": "healthy",
+            "backend": "memory",
+            "is_degraded": False,
+            "last_error": None,
+            "active_sessions": active_count,
+            "max_size": self.max_size,
+        }
+
 
 class SharedSQLiteSessionStore(SessionStoreInterface):
     """
@@ -356,10 +378,26 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
     """
 
     def __init__(self, db_path: Optional[Path] = None):
-        from backend.app.database.call_storage import call_storage
-        self.db_path = db_path or call_storage.db_path
+        self._explicit_db_path: Optional[Path] = Path(db_path) if db_path is not None else None
         self.is_degraded: bool = False
         self.last_error: Optional[str] = None
+
+    @property
+    def db_path(self) -> Path:
+        if self._explicit_db_path is not None:
+            return self._explicit_db_path
+        from backend.app.database.call_storage import call_storage
+
+        if (
+            Path(call_storage.db_path) == getattr(call_storage, "_init_settings_db_path", Path(call_storage.db_path))
+            and Path(settings.CALL_RECORDS_DB_PATH) != Path(call_storage.db_path)
+        ):
+            return Path(settings.CALL_RECORDS_DB_PATH)
+        return Path(call_storage.db_path)
+
+    @db_path.setter
+    def db_path(self, value: Optional[Path]) -> None:
+        self._explicit_db_path = Path(value) if value is not None else None
 
     def _mark_healthy(self) -> None:
         self.is_degraded = False
@@ -373,20 +411,38 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
 
     def _get_connection(self):
         import sqlite3
-        conn = None
-        try:
-            conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-            return conn
-        except Exception as exc:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-            self._fail_operation("connect", exc)
+        last_exc = None
+        for attempt in range(8):
+            conn = None
+            try:
+                conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=30000;")
+                mode_row = conn.execute("PRAGMA journal_mode;").fetchone()
+                if not mode_row or str(mode_row[0]).lower() != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                return conn
+            except sqlite3.OperationalError as exc:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                msg = str(exc).lower()
+                if ("locked" in msg or "busy" in msg) and attempt < 7:
+                    last_exc = exc
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                self._fail_operation("connect", exc)
+            except Exception as exc:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                self._fail_operation("connect", exc)
+        self._fail_operation("connect", last_exc or RuntimeError("SQLite busy"))
 
     def get(self, session_id: str) -> Optional[UnifiedSession]:
         conn = self._get_connection()
@@ -659,6 +715,40 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
                 conn.close()
             except Exception:
                 pass
+
+    def health_check(self, timeout_seconds: float = 2.0) -> Dict[str, Any]:
+        """Probes SQLite connectivity without raising or exposing raw exception strings."""
+        started = time.monotonic()
+        conn = None
+        try:
+            conn = self._get_connection()
+            conn.execute("SELECT 1;")
+            elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
+            self._mark_healthy()
+            return {
+                "status": "healthy",
+                "backend": "sqlite",
+                "is_degraded": False,
+                "last_error": None,
+                "latency_ms": elapsed_ms,
+            }
+        except Exception as exc:
+            elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
+            self.is_degraded = True
+            self.last_error = f"health_check: {exc}"
+            return {
+                "status": "unhealthy",
+                "backend": "sqlite",
+                "is_degraded": True,
+                "last_error": "SQLite session store health check failed",
+                "latency_ms": elapsed_ms,
+            }
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 class RedisSessionStore(SessionStoreInterface):
