@@ -17,6 +17,7 @@ from backend.app.orchestrator.conversation_manager import conversation_manager
 from backend.app.services.language_detector import language_detector
 from backend.app.services.conversation_context import context_engine
 from backend.app.services.number_formatter import format_text_for_speech
+from backend.app.services.session_store import SessionStoreUnavailableError
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 
 logger = logging.getLogger("citylinc.ws")
@@ -68,6 +69,20 @@ def validate_audio_payload(audio_bytes: bytes, declared_format: str, duration_ms
 
     return True, effective_mime, "valid"
 
+async def _emit_ws_session_store_unavailable(websocket: WebSocket, recover_listening: bool = True) -> None:
+    """Emits controlled storage unavailability error over WebSocket without leaking internals."""
+    try:
+        await websocket.send_json({
+            "type": "error",
+            "code": "SESSION_STORE_UNAVAILABLE",
+            "message": "Session temporarily unavailable",
+        })
+        if recover_listening:
+            await websocket.send_json({"type": "status", "status": "listening"})
+    except Exception as send_err:
+        logger.debug(f"Failed sending WebSocket storage error frame: {send_err}")
+
+
 @router.websocket("/ws/conversation")
 async def websocket_conversation_endpoint(websocket: WebSocket):
     """
@@ -76,12 +91,22 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
     Enforces daily call limits and 180s duration if caller phone is identified.
     """
     await websocket.accept()
-    session = conversation_manager.get_or_create_session()
+    call_registered = False
+    session = None
+    try:
+        session = conversation_manager.get_or_create_session()
+    except SessionStoreUnavailableError:
+        logger.error("WebSocket connection rejected: session store unavailable.")
+        await _emit_ws_session_store_unavailable(websocket, recover_listening=False)
+        try:
+            await websocket.close(code=1013, reason="Session store unavailable")
+        except Exception:
+            pass
+        return
     logger.info(f"WebSocket client connected. Session: {session.session_id}")
 
     # Check caller phone if provided for call limit and duration restrictions
     caller_phone = websocket.query_params.get("caller_id") or websocket.query_params.get("phone") or websocket.headers.get("x-caller-id")
-    call_registered = False
 
     if caller_phone:
         from backend.app.services.call_restriction_service import call_restriction_service, DAILY_LIMIT_EXCEEDED_MESSAGE_MR
@@ -134,7 +159,20 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
             websocket.headers.get("x-forwarded-for", "").split(",")[0].strip()
             or (websocket.client.host if websocket.client else "127.0.0.1")
         )
-        session.client_ip = client_ip
+        if session.client_ip != client_ip:
+            try:
+                session, _ = conversation_manager.mutate_and_save(
+                    session,
+                    lambda s: setattr(s, "client_ip", client_ip),
+                )
+            except SessionStoreUnavailableError:
+                logger.error(f"WebSocket client_ip persistence failed for {session.session_id}: session store unavailable.")
+                await _emit_ws_session_store_unavailable(websocket, recover_listening=False)
+                try:
+                    await websocket.close(code=1013, reason="Session store unavailable")
+                except Exception:
+                    pass
+                return
         from backend.app.services.call_restriction_service import (
             call_restriction_service,
             WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR
@@ -211,7 +249,15 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
             # 2. Interruption / Barge-in
             if event_type in ("interrupt", "user_speaking"):
                 target_turn = event.get("turn_id")
-                turn_id = session.interrupt(turn_id=target_turn)
+                try:
+                    session, turn_id = conversation_manager.mutate_and_save(
+                        session,
+                        lambda s: s.interrupt(turn_id=target_turn),
+                    )
+                except SessionStoreUnavailableError:
+                    logger.error(f"WebSocket interrupt persistence failed for {session.session_id}: session store unavailable.")
+                    await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
                 logger.info(f"Received user interruption for turn {target_turn}. Session advanced to: {turn_id}")
                 await websocket.send_json({
                     "type": "interrupted",
@@ -222,7 +268,12 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
             # 3. Reset conversation context
             if event_type == "reset":
-                session.reset()
+                try:
+                    session, _ = conversation_manager.mutate_and_save(session, lambda s: s.reset())
+                except SessionStoreUnavailableError:
+                    logger.error(f"WebSocket reset persistence failed for {session.session_id}: session store unavailable.")
+                    await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
                 context_engine.clear_context(session.session_id)
                 await websocket.send_json({
                     "type": "status",
@@ -331,7 +382,15 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
                     # 3. User spoke genuine duration but speech was unclear -> Controlled polite retry (max 2)
                     if session.consecutive_empty_count < 2:
-                        session.consecutive_empty_count += 1
+                        try:
+                            session, empty_count = conversation_manager.mutate_and_save(
+                                session,
+                                lambda s: setattr(s, "consecutive_empty_count", s.consecutive_empty_count + 1) or s.consecutive_empty_count,
+                            )
+                        except SessionStoreUnavailableError:
+                            logger.error(f"WebSocket empty-speech persistence failed for {session.session_id}: session store unavailable.")
+                            await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                            continue
                         user_msg = (
                             stt_result.get(f"user_message_{curr_lang[:2]}") or
                             stt_result.get("user_message_mr") or
@@ -342,7 +401,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                             }.get(curr_lang, "तुमचा आवाज स्पष्ट ऐकू आला नाही. कृपया पुन्हा बोला.")
                         )
                         logger.info(
-                            f"[STT Empty User Speech] Prompting user to repeat (attempt {session.consecutive_empty_count}/2) | "
+                            f"[STT Empty User Speech] Prompting user to repeat (attempt {empty_count}/2) | "
                             f"Latency: {stt_latency_ms:.1f}ms | Duration: {approx_dur}ms"
                         )
                         await websocket.send_json({"type": "info", "message": user_msg})
@@ -355,8 +414,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     await websocket.send_json({"type": "status", "status": "listening"})
                     continue
 
-                # Valid transcript received: reset consecutive empty counter
-                session.consecutive_empty_count = 0
+                # Valid transcript received
                 transcript_len = len(transcript)
                 word_count = len(transcript.split())
                 logger.info(
@@ -375,23 +433,44 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
                 logger.info(f"Speech transcribed: Length: {transcript_len} chars, Words: {word_count} -> Detected Lang: {detected_lang} (conf: {det_result.confidence:.2f}, reason: {det_result.reason})")
 
-                is_lang_switched = (detected_lang != session.current_language)
-                if is_lang_switched:
-                    logger.info(f"Language switched dynamically: {session.current_language} -> {detected_lang}")
+                # Upfront ambient chatter check before mutating or persisting UnifiedSession
+                low_confidence_short = (det_result.confidence < 0.4 and len(transcript) < 3)
+                ctx_turn = None
+                if not low_confidence_short:
+                    ctx_turn = context_engine.process_turn(session.session_id, transcript, language=detected_lang)
+                    if ctx_turn.get("intent") == "ambient_noise" or ctx_turn.get("ignore_playback"):
+                        logger.info(f"WebSocket: Silently ignoring ambient chatter: '{transcript}'")
+                        await websocket.send_json({"type": "status", "status": "listening"})
+                        continue
 
-                # Send User transcript to UI
+                # Persist user turn and reset empty speech counter before acknowledging user transcript or invoking LLM
+                prev_language = session.current_language
+                is_lang_switched = (detected_lang != prev_language)
+                if is_lang_switched:
+                    logger.info(f"Language switched dynamically: {prev_language} -> {detected_lang}")
+
+                def _apply_audio_user_turn(s):
+                    s.consecutive_empty_count = 0
+                    return s.add_user_message(transcript, language=detected_lang)
+
+                try:
+                    session, current_turn = conversation_manager.mutate_and_save(session, _apply_audio_user_turn)
+                except SessionStoreUnavailableError:
+                    logger.error(f"WebSocket audio user-turn persistence failed for {session.session_id}: session store unavailable.")
+                    await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
+
+                logger.info(f"[{session.session_id[:8]}] [Turn {current_turn}] User: '{transcript}' [Lang: {detected_lang}]")
+
+                # Send User transcript to UI only after persistence succeeds
                 await websocket.send_json({
                     "type": "transcript",
                     "role": "user",
                     "text": transcript,
                     "language": detected_lang,
                     "language_switched": is_lang_switched,
-                    "previous_language": session.current_language
+                    "previous_language": prev_language
                 })
-
-                # Register message in session (updates session.current_language to detected_lang while preserving history)
-                current_turn = session.add_user_message(transcript, language=detected_lang)
-                logger.info(f"[{session.session_id[:8]}] [Turn {current_turn}] User: '{transcript}' [Lang: {detected_lang}]")
 
                 # Check if user interrupted while we were processing
                 if session.is_interrupted or current_turn != session.current_turn_id:
@@ -399,7 +478,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     continue
 
                 # Step 2: Deterministic Transit Engine & Context Resolution
-                if det_result.confidence < 0.4 and len(transcript) < 3:
+                if low_confidence_short:
                     clarification = {
                         "mr-IN": "मला स्पष्ट समजले नाही. कृपया बस क्रमांक, वेळ किंवा पासबद्दल पुन्हा सांगा.",
                         "hi-IN": "मुझे स्पष्ट समझ नहीं आया। कृपया बस नंबर, समय या पास के बारे में फिर से बताएं।",
@@ -408,14 +487,6 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     reply = clarification
                 else:
                     await websocket.send_json({"type": "status", "status": "thinking", "stage": "context"})
-                    ctx_turn = context_engine.process_turn(session.session_id, transcript, language=detected_lang)
-                    if ctx_turn.get("intent") == "ambient_noise" or ctx_turn.get("ignore_playback"):
-                        logger.info(f"WebSocket: Silently ignoring ambient chatter: '{transcript}'")
-                        if session.history and session.history[-1].get("content") == transcript:
-                            session.history.pop()
-                        await websocket.send_json({"type": "status", "status": "listening"})
-                        continue
-
                     if ctx_turn["handled_deterministically"]:
                         reply = ctx_turn.get("chat_text") or ctx_turn.get("speech_text") or ctx_turn["response_text"]
                         speech_text = ctx_turn.get("speech_text") or format_text_for_speech(reply, lang=detected_lang)
@@ -427,7 +498,8 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     else:
                         await websocket.send_json({"type": "status", "status": "thinking", "stage": "llm"})
                         try:
-                            reply = await llm_client.generate_response(session.history, language_code=detected_lang)
+                            history_snapshot = [dict(msg) for msg in session.history]
+                            reply = await llm_client.generate_response(history_snapshot, language_code=detected_lang)
                             speech_text = format_text_for_speech(reply, lang=detected_lang)
                         except Exception as e:
                             logger.error(f"LLM generation error: {e}")
@@ -451,13 +523,23 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                         reply, speech_text, cmp_res, detected_lang, format_text_for_speech
                     )
 
-                # Check interruption after LLM
-                if session.is_interrupted or current_turn != session.current_turn_id:
-                    logger.info(f"Turn {current_turn} interrupted after LLM.")
+                # Persist assistant turn BEFORE sending assistant transcript or TTS
+                try:
+                    session, appended = conversation_manager.mutate_and_save(
+                        session,
+                        lambda s: s.add_assistant_message(reply, current_turn),
+                    )
+                except SessionStoreUnavailableError:
+                    logger.error(f"WebSocket audio assistant persistence failed for {session.session_id}: session store unavailable.")
+                    await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
+
+                if not appended:
+                    logger.info(f"Turn {current_turn} interrupted before persisting assistant reply.")
                     continue
 
                 # Send Assistant transcript to UI
-                is_det = ctx_turn.get("handled_deterministically", False) if "ctx_turn" in locals() and isinstance(ctx_turn, dict) else False
+                is_det = ctx_turn.get("handled_deterministically", False) if isinstance(ctx_turn, dict) else False
                 logger.info(f"[{session.session_id[:8]}] [Turn {current_turn}] Assistant: '{reply}' [Deterministic: {is_det}]")
                 await websocket.send_json({
                     "type": "transcript",
@@ -489,8 +571,6 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                         logger.info(f"Turn {current_turn} canceled before sending audio.")
                         continue
 
-                    session.add_assistant_message(reply, current_turn)
-
                     # Send generated speech audio to client
                     await websocket.send_json({"type": "status", "status": "speaking"})
                     await websocket.send_json({
@@ -507,7 +587,6 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     from backend.app.services.audio_cache import audio_cache
                     matched_key = audio_cache.match_text_to_key(speech_text)
                     _, audio_output = audio_cache.get_wav_audio(matched_key)
-                    session.add_assistant_message(reply, current_turn)
                     await websocket.send_json({"type": "status", "status": "speaking"})
                     await websocket.send_json({
                         "type": "audio",
@@ -519,7 +598,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
             # 5. Direct Text Input
             elif event_type == "text":
-                text_input = event.get("text", "").strip()
+                text_input = (event.get("text") or "").strip()
                 req_lang = event.get("language", "auto")
 
                 if not text_input:
@@ -533,18 +612,28 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 )
                 detected_lang = det_result.language
 
-                is_lang_switched = (detected_lang != session.current_language)
+                prev_language = session.current_language
+                is_lang_switched = (detected_lang != prev_language)
                 if is_lang_switched:
-                    logger.info(f"Text language switched: {session.current_language} -> {detected_lang}")
+                    logger.info(f"Text language switched: {prev_language} -> {detected_lang}")
 
-                current_turn = session.add_user_message(text_input, language=detected_lang)
+                try:
+                    session, current_turn = conversation_manager.mutate_and_save(
+                        session,
+                        lambda s: s.add_user_message(text_input, language=detected_lang),
+                    )
+                except SessionStoreUnavailableError:
+                    logger.error(f"WebSocket text user-turn persistence failed for {session.session_id}: session store unavailable.")
+                    await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
+
                 await websocket.send_json({
                     "type": "transcript",
                     "role": "user",
                     "text": text_input,
                     "language": detected_lang,
                     "language_switched": is_lang_switched,
-                    "previous_language": session.current_language
+                    "previous_language": prev_language
                 })
 
                 await websocket.send_json({"type": "status", "status": "thinking"})
@@ -558,7 +647,8 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                             **ctx_turn["map_action"]
                         })
                 else:
-                    reply = await llm_client.generate_response(session.history, language_code=detected_lang)
+                    history_snapshot = [dict(msg) for msg in session.history]
+                    reply = await llm_client.generate_response(history_snapshot, language_code=detected_lang)
                     speech_text = format_text_for_speech(reply, lang=detected_lang)
 
                 cmp_res = maybe_create_voice_complaint(
@@ -573,7 +663,17 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     reply, speech_text, cmp_res, detected_lang, format_text_for_speech
                 )
 
-                if session.is_interrupted or current_turn != session.current_turn_id:
+                try:
+                    session, appended = conversation_manager.mutate_and_save(
+                        session,
+                        lambda s: s.add_assistant_message(reply, current_turn),
+                    )
+                except SessionStoreUnavailableError:
+                    logger.error(f"WebSocket text assistant persistence failed for {session.session_id}: session store unavailable.")
+                    await _emit_ws_session_store_unavailable(websocket, recover_listening=True)
+                    continue
+
+                if not appended:
                     continue
 
                 await websocket.send_json({
@@ -585,7 +685,6 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
 
                 try:
                     tts_result = await tts_client.synthesize(text=speech_text, language_code=detected_lang)
-                    session.add_assistant_message(reply, current_turn)
 
                     tts_format = tts_result.get("format", "audio/mpeg")
                     if tts_format == "audio/mp3":
@@ -611,7 +710,6 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     from backend.app.services.audio_cache import audio_cache
                     matched_key = audio_cache.match_text_to_key(speech_text)
                     _, audio_payload = audio_cache.get_wav_audio(matched_key)
-                    session.add_assistant_message(reply, current_turn)
                     await websocket.send_json({"type": "status", "status": "speaking"})
                     await websocket.send_json({
                         "type": "audio",
@@ -636,6 +734,14 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
             except Exception as e:
                 logger.error(f"Error registering disconnect for session {session.session_id}: {e}")
 
-        conversation_manager.remove_session(session.session_id)
-        context_engine.clear_context(session.session_id)
+        if session is not None:
+            try:
+                conversation_manager.remove_session(session.session_id)
+            except SessionStoreUnavailableError:
+                logger.warning(
+                    f"WebSocket cleanup delete skipped for {session.session_id}: session store unavailable."
+                )
+            except Exception as rem_err:
+                logger.error(f"Error removing WebSocket session {session.session_id}: {rem_err}")
+            context_engine.clear_context(session.session_id)
 

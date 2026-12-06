@@ -67,6 +67,7 @@ from backend.app.services.number_formatter import format_text_for_speech
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 from backend.app.services.acoustic_tuner import calculate_adaptive_silence_threshold
 from backend.app.orchestrator.conversation_manager import conversation_manager
+from backend.app.services.session_store import SessionStoreUnavailableError
 from backend.app.integrations.telephony.exotel_client import exotel_client
 from backend.app.database.call_storage import call_storage
 from backend.app.core.logging import set_correlation_id, clear_correlation_id
@@ -371,12 +372,20 @@ async def voicelink_incoming_call(
             from backend.app.services.conversation_context import context_engine
             from backend.app.orchestrator.conversation_manager import conversation_manager
 
-            # 1. Pre-warm UnifiedSession
+            # 1. Pre-warm UnifiedSession and persist caller metadata across workers
             prewarmed_session = conversation_manager.get_or_create_session(provider_call_id, language="mr-IN")
-            if check.normalized_phone:
-                prewarmed_session.metadata["caller_phone"] = check.normalized_phone
-            prewarmed_session.metadata["webhook_prewarmed_at"] = time.time()
-            prewarmed_session.metadata["provider_call_id"] = provider_call_id
+
+            def _apply_prewarm(sess):
+                if check.normalized_phone:
+                    sess.caller_phone = check.normalized_phone
+                    sess.metadata["caller_phone"] = check.normalized_phone
+                sess.metadata["webhook_prewarmed_at"] = time.time()
+                sess.metadata["provider_call_id"] = provider_call_id
+
+            prewarmed_session, _ = conversation_manager.mutate_and_save(
+                prewarmed_session,
+                _apply_prewarm,
+            )
 
             # 2. Pre-warm SessionTransitContext
             active_ctx = context_engine.get_or_create_context(provider_call_id, language="mr-IN")
@@ -391,6 +400,11 @@ async def voicelink_incoming_call(
                     )
             context_engine.sessions[provider_call_id] = active_ctx
             logger.info(f"[VoiceLink] Pre-warmed cluster session context for call_id={provider_call_id}")
+        except SessionStoreUnavailableError:
+            logger.warning(
+                f"[VoiceLink] Non-blocking session pre-warming skipped for call_id={provider_call_id}: "
+                "session store unavailable."
+            )
         except Exception as pw_err:
             logger.warning(f"[VoiceLink] Non-blocking session pre-warming failed: {pw_err}")
 
@@ -1054,8 +1068,19 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     return
 
                 call_registered = True
-                session = conversation_manager.get_or_create_session(call_id, language="mr-IN")
-                session_context_id = session.session_id
+                try:
+                    session = conversation_manager.get_or_create_session(
+                        call_id,
+                        language="mr-IN",
+                        caller_phone=caller_phone,
+                    )
+                    session_context_id = session.session_id
+                except SessionStoreUnavailableError:
+                    logger.warning(
+                        f"[VoiceLinkWS] Session store unavailable during stream start for call_id={call_id}; "
+                        "continuing call with ContextEngine."
+                    )
+                    session_context_id = call_id
 
                 # Cross-call returning caller memory (rolling 30-min window)
                 returning_ctx = None
@@ -1346,7 +1371,14 @@ async def voicelink_websocket_stream(websocket: WebSocket):
 
         cleanup_sid = session_context_id or call_id
         if cleanup_sid:
-            conversation_manager.remove_session(cleanup_sid)
+            try:
+                conversation_manager.remove_session(cleanup_sid)
+            except SessionStoreUnavailableError:
+                logger.warning(
+                    f"[VoiceLinkWS] Cleanup delete skipped for session={cleanup_sid}: session store unavailable."
+                )
+            except Exception as rem_err:
+                logger.debug(f"[VoiceLinkWS] Session removal error for {cleanup_sid}: {rem_err}")
             if caller_phone:
                 context_engine.save_caller_memory(caller_phone, cleanup_sid)
             context_engine.clear_context(cleanup_sid)

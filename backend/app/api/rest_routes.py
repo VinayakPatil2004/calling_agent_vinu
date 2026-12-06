@@ -19,6 +19,7 @@ from backend.app.services.circuit_breaker import sarvam_circuit_breaker
 from backend.app.services.dynamic_tts_cache import dynamic_tts_cache
 from backend.app.services.hybrid_policy_engine import hybrid_policy_engine
 from backend.app.services.policy_broadcast import policy_broadcast_service
+from backend.app.services.session_store import SessionStoreUnavailableError
 
 logger = logging.getLogger("citylinc.api.admin")
 admin_key_header = APIKeyHeader(name="X-Admin-Key", auto_error=False)
@@ -186,22 +187,48 @@ async def synthesize_speech(req: TTSRequest):
 
 @router.post("/chat")
 async def chat(req: ChatRequest):
-    """Text-based chat endpoint with context tracking and multilingual response."""
+    """Text-based chat endpoint with context tracking and multilingual persistence."""
+    clean_message = (req.message or "").strip()
+    if not clean_message:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message cannot be empty.",
+        )
+
     try:
         session = conversation_manager.get_or_create_session(req.session_id, language="mr-IN")
-        
+
         # Detect language dynamically from message text and session context
         det_result = language_detector.detect(
-            text=req.message,
+            text=clean_message,
             context_language=session.current_language,
             user_preference=req.language if req.language in ("mr-IN", "hi-IN", "en-IN") else None
         )
         detected_lang = det_result.language
 
-        turn_id = session.add_user_message(req.message, language=detected_lang)
-        reply = await llm_client.generate_response(session.history, language_code=detected_lang)
-        session.add_assistant_message(reply, turn_id)
-        
+        session, turn_id = conversation_manager.mutate_and_save(
+            session,
+            lambda s: s.add_user_message(clean_message, language=detected_lang),
+        )
+        history_snapshot = [dict(msg) for msg in session.history]
+
+        reply = await llm_client.generate_response(history_snapshot, language_code=detected_lang)
+        if not reply or not str(reply).strip():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Assistant response temporarily unavailable.",
+            )
+
+        session, appended = conversation_manager.mutate_and_save(
+            session,
+            lambda s: s.add_assistant_message(reply, turn_id),
+        )
+        if not appended:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Conversation turn was interrupted or superseded before completion.",
+            )
+
         return {
             "session_id": session.session_id,
             "turn_id": turn_id,
@@ -209,6 +236,14 @@ async def chat(req: ChatRequest):
             "confidence": det_result.confidence,
             "response": reply
         }
+    except HTTPException:
+        raise
+    except SessionStoreUnavailableError:
+        logger.error("REST /api/chat failed: session store unavailable.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Session temporarily unavailable.",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
