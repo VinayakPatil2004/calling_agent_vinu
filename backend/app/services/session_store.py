@@ -16,11 +16,19 @@ import threading
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Any
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from pathlib import Path
 
 from backend.app.core.config import settings
 
 logger = logging.getLogger("citylinc.session_store")
+
+VALID_SESSION_BACKENDS = ("redis", "sqlite", "memory")
+VALID_DEPLOYMENT_ENVIRONMENTS = ("development", "staging", "production", "test")
+
+
+class SessionStoreUnavailableError(RuntimeError):
+    """Raised when a persistent session store backend (Redis or SQLite) fails or is unavailable."""
 
 
 class UnifiedSession:
@@ -274,14 +282,35 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
     def __init__(self, db_path: Optional[Path] = None):
         from backend.app.database.call_storage import call_storage
         self.db_path = db_path or call_storage.db_path
+        self.is_degraded: bool = False
+        self.last_error: Optional[str] = None
+
+    def _mark_healthy(self) -> None:
+        self.is_degraded = False
+        self.last_error = None
+
+    def _fail_operation(self, op: str, exc: Exception) -> None:
+        self.is_degraded = True
+        self.last_error = f"{op}: {exc}"
+        logger.error(f"[SQLiteSessionStore] {op} failed: {exc}")
+        raise SessionStoreUnavailableError(f"SQLite session store {op} failed: {exc}") from exc
 
     def _get_connection(self):
         import sqlite3
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+        conn = None
+        try:
+            conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            return conn
+        except Exception as exc:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._fail_operation("connect", exc)
 
     def get(self, session_id: str) -> Optional[UnifiedSession]:
         conn = self._get_connection()
@@ -290,6 +319,7 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
             cur.execute("SELECT session_data FROM active_sessions WHERE session_id=?", (session_id,))
             row = cur.fetchone()
             if not row:
+                self._mark_healthy()
                 return None
             data = json.loads(row["session_data"])
             session = UnifiedSession.from_dict(data)
@@ -301,12 +331,17 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
                     "UPDATE active_sessions SET last_active=? WHERE session_id=?",
                     (now, session_id)
                 )
+            self._mark_healthy()
             return session
+        except SessionStoreUnavailableError:
+            raise
         except Exception as e:
-            logger.error(f"[SQLiteSessionStore] Error fetching session {session_id}: {e}")
-            return None
+            self._fail_operation(f"get({session_id})", e)
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def save(self, session: UnifiedSession) -> None:
         conn = self._get_connection()
@@ -332,10 +367,16 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
                     session.last_active,
                     session.created_at
                 ))
+            self._mark_healthy()
+        except SessionStoreUnavailableError:
+            raise
         except Exception as e:
-            logger.error(f"[SQLiteSessionStore] Error saving session {session.session_id}: {e}")
+            self._fail_operation(f"save({session.session_id})", e)
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def delete(self, session_id: str) -> bool:
         conn = self._get_connection()
@@ -343,12 +384,18 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
             with conn:
                 cur = conn.cursor()
                 cur.execute("DELETE FROM active_sessions WHERE session_id=?", (session_id,))
-                return cur.rowcount > 0
+                deleted = cur.rowcount > 0
+            self._mark_healthy()
+            return deleted
+        except SessionStoreUnavailableError:
+            raise
         except Exception as e:
-            logger.error(f"[SQLiteSessionStore] Error deleting session {session_id}: {e}")
-            return False
+            self._fail_operation(f"delete({session_id})", e)
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def cleanup_expired(self, ttl_seconds: float) -> int:
         cutoff = time.time() - ttl_seconds
@@ -360,12 +407,17 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
                 deleted = cur.rowcount
                 if deleted:
                     logger.info(f"[SQLiteSessionStore] Purged {deleted} expired sessions (TTL: {ttl_seconds}s)")
-                return deleted
+            self._mark_healthy()
+            return deleted
+        except SessionStoreUnavailableError:
+            raise
         except Exception as e:
-            logger.error(f"[SQLiteSessionStore] Error cleaning expired sessions: {e}")
-            return 0
+            self._fail_operation("cleanup_expired", e)
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def count(self) -> int:
         conn = self._get_connection()
@@ -373,12 +425,18 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
             cur = conn.cursor()
             cur.execute("SELECT COUNT(*) AS total FROM active_sessions")
             row = cur.fetchone()
-            return int(row["total"]) if row else 0
+            total = int(row["total"]) if row else 0
+            self._mark_healthy()
+            return total
+        except SessionStoreUnavailableError:
+            raise
         except Exception as e:
-            logger.error(f"[SQLiteSessionStore] Error counting sessions: {e}")
-            return 0
+            self._fail_operation("count", e)
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def get_all_ids(self) -> List[str]:
         conn = self._get_connection()
@@ -386,112 +444,206 @@ class SharedSQLiteSessionStore(SessionStoreInterface):
             cur = conn.cursor()
             cur.execute("SELECT session_id FROM active_sessions")
             rows = cur.fetchall()
-            return [r["session_id"] for r in rows]
+            ids = [r["session_id"] for r in rows]
+            self._mark_healthy()
+            return ids
+        except SessionStoreUnavailableError:
+            raise
         except Exception as e:
-            logger.error(f"[SQLiteSessionStore] Error listing sessions: {e}")
-            return []
+            self._fail_operation("get_all_ids", e)
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def clear(self) -> None:
         conn = self._get_connection()
         try:
             with conn:
                 conn.execute("DELETE FROM active_sessions")
+            self._mark_healthy()
+        except SessionStoreUnavailableError:
+            raise
         except Exception as e:
-            logger.error(f"[SQLiteSessionStore] Error clearing sessions: {e}")
+            self._fail_operation("clear", e)
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 class RedisSessionStore(SessionStoreInterface):
     """
     Multi-worker safe Redis session store.
     Shares UnifiedSession instances across multiple Uvicorn worker processes.
-    Hardened with bounded ConnectionPool and health check probing.
+    Hardened with bounded ConnectionPool, fail-closed error semantics, and health probing.
     """
 
-    def __init__(self, redis_url: Optional[str] = None, ttl_seconds: Optional[int] = None, max_connections: int = 50):
-        self.redis_url = redis_url or settings.REDIS_URL or "redis://127.0.0.1:6379/0"
+    def __init__(
+        self,
+        redis_url: Optional[str] = None,
+        ttl_seconds: Optional[int] = None,
+        max_connections: int = 50,
+    ):
+        resolved_url = (redis_url if redis_url is not None else settings.REDIS_URL).strip()
+        if not resolved_url:
+            raise SessionStoreUnavailableError("RedisSessionStore requires a non-empty redis_url.")
+        if int(max_connections) <= 0:
+            raise ValueError("max_connections must be a positive integer.")
+
+        self.redis_url = resolved_url
         self.ttl = int(ttl_seconds or settings.SESSION_TTL_SECONDS)
-        self.max_connections = max_connections
-        import redis
-        self.pool = redis.ConnectionPool.from_url(
-            self.redis_url,
-            max_connections=self.max_connections,
-            socket_timeout=2.0,
-            socket_connect_timeout=2.0,
-            retry_on_timeout=True,
-            health_check_interval=30,
-            decode_responses=True
-        )
-        self.client = redis.Redis(connection_pool=self.pool)
+        self.max_connections = int(max_connections)
         self.prefix = "citylinc:unified_session:"
         self.is_degraded: bool = False
         self.last_error: Optional[str] = None
-        self._local_fallback: Dict[str, UnifiedSession] = {}
+        self.last_healthy_at: Optional[float] = None
+
+        try:
+            import redis
+            self.pool = redis.ConnectionPool.from_url(
+                self.redis_url,
+                max_connections=self.max_connections,
+                socket_timeout=2.0,
+                socket_connect_timeout=2.0,
+                retry_on_timeout=True,
+                health_check_interval=30,
+                decode_responses=True,
+            )
+            self.client = redis.Redis(connection_pool=self.pool)
+        except Exception as exc:
+            self.is_degraded = True
+            self.last_error = f"init: {exc}"
+            raise SessionStoreUnavailableError(f"RedisSessionStore initialization failed: {exc}") from exc
 
     def _redis_key(self, session_id: str) -> str:
         return f"{self.prefix}{session_id}"
 
-    def get(self, session_id: str) -> Optional[UnifiedSession]:
+    def _mark_healthy(self) -> None:
+        self.is_degraded = False
+        self.last_error = None
+        self.last_healthy_at = time.time()
+
+    def _fail_operation(self, op: str, exc: Exception) -> None:
+        self.is_degraded = True
+        self.last_error = f"{op}: {exc}"
+        logger.error(f"[RedisSessionStore] {op} failed: {exc}")
+        raise SessionStoreUnavailableError(f"Redis session store {op} failed: {exc}") from exc
+
+    def health_check(self, timeout_seconds: float = 2.0) -> Dict[str, Any]:
+        """Performs an explicit, thread-bounded Redis connectivity probe without raising."""
+        started = time.monotonic()
+        bounded_timeout = max(0.1, float(timeout_seconds))
+        executor = ThreadPoolExecutor(max_workers=1)
         try:
-            raw = self.client.get(self._redis_key(session_id))
-            if not raw:
-                return self._local_fallback.get(session_id)
+            future = executor.submit(self.client.ping)
+            pong = bool(future.result(timeout=bounded_timeout))
+            elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
+            if not pong:
+                self.is_degraded = True
+                self.last_error = "health_check: Redis ping returned False"
+                return {
+                    "status": "unhealthy",
+                    "backend": "redis",
+                    "is_degraded": True,
+                    "last_error": self.last_error,
+                    "last_healthy_at": self.last_healthy_at,
+                    "latency_ms": elapsed_ms,
+                    "max_connections": self.max_connections,
+                }
+            self._mark_healthy()
+            return {
+                "status": "healthy",
+                "backend": "redis",
+                "is_degraded": False,
+                "last_error": None,
+                "last_healthy_at": self.last_healthy_at,
+                "latency_ms": elapsed_ms,
+                "max_connections": self.max_connections,
+            }
+        except FuturesTimeoutError:
+            elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
+            self.is_degraded = True
+            self.last_error = f"health_check: Redis ping exceeded {bounded_timeout}s timeout"
+            return {
+                "status": "unhealthy",
+                "backend": "redis",
+                "is_degraded": True,
+                "last_error": self.last_error,
+                "last_healthy_at": self.last_healthy_at,
+                "latency_ms": elapsed_ms,
+                "max_connections": self.max_connections,
+            }
+        except Exception as exc:
+            elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
+            self.is_degraded = True
+            self.last_error = f"health_check: {exc}"
+            return {
+                "status": "unhealthy",
+                "backend": "redis",
+                "is_degraded": True,
+                "last_error": self.last_error,
+                "last_healthy_at": self.last_healthy_at,
+                "latency_ms": elapsed_ms,
+                "max_connections": self.max_connections,
+            }
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    def get(self, session_id: str) -> Optional[UnifiedSession]:
+        key = self._redis_key(session_id)
+        try:
+            raw = self.client.get(key)
+        except Exception as exc:
+            self._fail_operation(f"get({session_id})", exc)
+
+        if raw is None:
+            self._mark_healthy()
+            return None
+
+        try:
             data = json.loads(raw)
             session = UnifiedSession.from_dict(data)
             session.last_active = time.time()
-            try:
-                self.client.expire(self._redis_key(session_id), self.ttl)
-            except Exception:
-                pass
-            return session
-        except Exception as e:
-            logger.error(f"[RedisSessionStore] Error fetching session {session_id}: {e}")
-            self.is_degraded = True
-            self.last_error = str(e)
-            return self._local_fallback.get(session_id)
+        except Exception as exc:
+            self._fail_operation(f"deserialize({session_id})", exc)
+
+        try:
+            self.client.expire(key, self.ttl)
+        except Exception as exc:
+            self._fail_operation(f"expire({session_id})", exc)
+
+        self._mark_healthy()
+        return session
 
     def save(self, session: UnifiedSession) -> None:
         try:
             data_json = json.dumps(session.to_dict())
             self.client.setex(self._redis_key(session.session_id), self.ttl, data_json)
-            self.is_degraded = False
-        except Exception as e:
-            logger.error(f"[RedisSessionStore] Error saving session {session.session_id}: {e}")
-            self.is_degraded = True
-            self.last_error = str(e)
-            self._local_fallback[session.session_id] = session
+            self._mark_healthy()
+        except Exception as exc:
+            self._fail_operation(f"save({session.session_id})", exc)
 
     def delete(self, session_id: str) -> bool:
-        self._local_fallback.pop(session_id, None)
         try:
             res = self.client.delete(self._redis_key(session_id))
+            self._mark_healthy()
             return bool(res > 0)
-        except Exception as e:
-            logger.error(f"[RedisSessionStore] Error deleting session {session_id}: {e}")
-            return False
+        except Exception as exc:
+            self._fail_operation(f"delete({session_id})", exc)
 
     def cleanup_expired(self, ttl_seconds: float) -> int:
-        # Primary keys in Redis expire via Redis TTL; sweep any local degraded fallback entries
-        if not self._local_fallback:
-            return 0
-        now = time.time()
-        expired_ids = [
-            sid for sid, sess in list(self._local_fallback.items())
-            if now - getattr(sess, "last_active", now) > ttl_seconds
-        ]
-        for sid in expired_ids:
-            self._local_fallback.pop(sid, None)
-        return len(expired_ids)
+        # Redis natively evicts keys when TTL expires; nothing worker-local to sweep.
+        return 0
 
     def count(self) -> int:
         return len(self.get_all_ids())
 
     def get_all_ids(self) -> List[str]:
         try:
-            keys = []
+            keys: List[str] = []
             cursor = 0
             pattern = f"{self.prefix}*"
             while True:
@@ -502,46 +654,89 @@ class RedisSessionStore(SessionStoreInterface):
                     keys.append(k[len(self.prefix):])
                 if cursor == 0:
                     break
+            self._mark_healthy()
             return keys
-        except Exception as e:
-            logger.error(f"[RedisSessionStore] Error listing sessions: {e}")
-            return []
+        except Exception as exc:
+            self._fail_operation("scan", exc)
 
     def clear(self) -> None:
         try:
-            pattern = f"{self.prefix}*"
             cursor = 0
+            pattern = f"{self.prefix}*"
             while True:
                 cursor, matched = self.client.scan(cursor=cursor, match=pattern, count=100)
                 if matched:
                     self.client.delete(*matched)
                 if cursor == 0:
                     break
-        except Exception as e:
-            logger.error(f"[RedisSessionStore] Error clearing sessions: {e}")
+            self._mark_healthy()
+        except Exception as exc:
+            self._fail_operation("clear", exc)
 
 
 def create_session_store(
     backend: Optional[str] = None,
     max_size: Optional[int] = None,
     db_path: Optional[Path] = None,
-    redis_url: Optional[str] = None
+    redis_url: Optional[str] = None,
+    environment: Optional[str] = None,
 ) -> SessionStoreInterface:
-    """Factory creating the configured session store backend."""
-    selected_backend = (backend or settings.SESSION_STORE_BACKEND).lower()
+    """Factory creating the validated session store backend (fail-closed in production/staging)."""
+    env_norm = (environment if environment is not None else settings.ENVIRONMENT).strip().lower()
+    if env_norm not in VALID_DEPLOYMENT_ENVIRONMENTS:
+        raise ValueError(
+            f"Unrecognized environment '{env_norm}'. "
+            f"Expected one of: {', '.join(VALID_DEPLOYMENT_ENVIRONMENTS)}."
+        )
+
+    raw_backend = backend if backend is not None else settings.SESSION_STORE_BACKEND
+    selected_backend = (raw_backend or "").strip().lower()
+
+    if selected_backend not in VALID_SESSION_BACKENDS:
+        raise ValueError(
+            f"Invalid session store backend '{selected_backend}'. "
+            f"Expected one of: {', '.join(VALID_SESSION_BACKENDS)}."
+        )
+
+    is_restricted_env = env_norm in ("production", "staging")
+    effective_redis_url = (redis_url if redis_url is not None else settings.REDIS_URL).strip()
+
+    if is_restricted_env:
+        if selected_backend != "redis":
+            raise ValueError(
+                f"{env_norm.title()} environment requires SESSION_STORE_BACKEND='redis' "
+                f"(got '{selected_backend}')."
+            )
+        if not effective_redis_url:
+            raise ValueError(
+                f"{env_norm.title()} environment requires a non-empty REDIS_URL for RedisSessionStore."
+            )
+
     capacity = max_size or settings.SESSION_LRU_MAX_SIZE
-    if selected_backend == "redis" or (backend is None and bool(settings.REDIS_URL)):
+    if selected_backend == "redis":
+        if not effective_redis_url:
+            raise ValueError("SESSION_STORE_BACKEND='redis' requires a non-empty REDIS_URL.")
+        store = RedisSessionStore(redis_url=effective_redis_url)
         try:
-            store = RedisSessionStore(redis_url=redis_url or settings.REDIS_URL)
-            store.client.ping()
-            logger.info("Initializing RedisSessionStore (Multi-Worker Safe)")
-            return store
-        except Exception as e:
-            logger.warning(f"RedisSessionStore initialization failed: {e}. Falling back to InMemoryTTLSessionStore.")
-            return InMemoryTTLSessionStore(max_size=capacity)
-    elif selected_backend == "sqlite":
+            pong = bool(store.client.ping())
+        except Exception as exc:
+            store.is_degraded = True
+            store.last_error = f"ping: {exc}"
+            raise SessionStoreUnavailableError(
+                f"RedisSessionStore startup ping failed: {exc}"
+            ) from exc
+        if not pong:
+            store.is_degraded = True
+            store.last_error = "ping: returned False"
+            raise SessionStoreUnavailableError("RedisSessionStore startup ping returned False.")
+        store._mark_healthy()
+        logger.info("Initializing RedisSessionStore (Multi-Worker Safe)")
+        return store
+
+    if selected_backend == "sqlite":
         logger.info("Initializing SharedSQLiteSessionStore (Multi-Worker Safe)")
         return SharedSQLiteSessionStore(db_path=db_path)
+
     logger.info(f"Initializing InMemoryTTLSessionStore (LRU Capacity: {capacity})")
     return InMemoryTTLSessionStore(max_size=capacity)
 
