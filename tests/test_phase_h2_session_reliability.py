@@ -26,7 +26,7 @@ from backend.app.services.phone_normalizer import normalize_mobile_number
 
 
 def test_h2_callsid_and_caller_propagation_json():
-    """Verify /incoming propagates CallSid and caller in JSON stream URL."""
+    """Verify /incoming propagates CallSid in JSON stream URL without exposing raw caller PII."""
     client = TestClient(app)
     uid = random.randint(10000000, 99999999)
     caller = f"+9198{uid}"
@@ -41,9 +41,12 @@ def test_h2_callsid_and_caller_propagation_json():
     assert data["action"] == "connect"
     assert data["call_id"] == call_sid
     assert "stream_url" in data
-    # Query parameters must propagate call_sid and caller
+    # Query parameters must propagate call_sid WITHOUT exposing unmasked caller phone PII
     assert f"call_sid={call_sid}" in data["stream_url"]
-    assert f"caller={caller.replace('+', '%2B')}" in data["stream_url"] or f"caller={caller}" in data["stream_url"]
+    assert "caller=" not in data["stream_url"]
+    assert f"98{uid}" not in data["stream_url"]
+    prewarmed = conversation_manager.get_session(call_sid)
+    assert prewarmed is not None and prewarmed.caller_phone == caller
 
 
 def test_h2_callsid_and_caller_propagation_xml():

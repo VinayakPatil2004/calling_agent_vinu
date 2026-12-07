@@ -3,6 +3,7 @@ Application configuration for CityLinc Multilingual Voice Agent.
 Loads configuration from backend/.env and system environment.
 """
 import hashlib
+import hmac
 import ipaddress
 import os
 import re
@@ -220,6 +221,20 @@ class Settings:
         if os.getenv("WEBHOOK_AUTH_REQUIRED", "").strip()
         else (os.getenv("ENVIRONMENT", "development").strip().lower() == "production")
     )
+    WEBHOOK_QUERY_TOKEN_ENABLED: bool = (
+        os.getenv("WEBHOOK_QUERY_TOKEN_ENABLED", "").strip().lower() in ("true", "1", "yes")
+        if os.getenv("WEBHOOK_QUERY_TOKEN_ENABLED", "").strip()
+        else (os.getenv("ENVIRONMENT", "development").strip().lower() not in ("production", "staging"))
+    )
+    EXOTEL_VOICEBOT_BASIC_USER: str = os.getenv("EXOTEL_VOICEBOT_BASIC_USER", "").strip()
+    EXOTEL_VOICEBOT_BASIC_PASS: str = os.getenv("EXOTEL_VOICEBOT_BASIC_PASS", "").strip()
+    EXOTEL_WSS_TICKET_SECRET: str = os.getenv("EXOTEL_WSS_TICKET_SECRET", "").strip()
+    EXOTEL_WS_TICKET_TTL_SECONDS: int = max(
+        30, min(300, int(os.getenv("EXOTEL_WS_TICKET_TTL_SECONDS", "120")))
+    )
+    EXOTEL_ALLOWED_IPS: List[str] = [
+        x.strip() for x in os.getenv("EXOTEL_ALLOWED_IPS", "").split(",") if x.strip()
+    ]
     VOICELINK_INBOUND_DID: str = os.getenv("VOICELINK_INBOUND_DID", "919484957050").strip()
     EXOTEL_ACCOUNT_SID: str = os.getenv("EXOTEL_ACCOUNT_SID", "").strip()
     EXOTEL_API_KEY: str = os.getenv("EXOTEL_API_KEY", "").strip()
@@ -309,6 +324,26 @@ class Settings:
         and TELEPHONY_AUTH_TOKEN fallback (including when VOICELINK_AUTH_TOKEN is blank).
         """
         return (self.VOICELINK_AUTH_TOKEN or self.TELEPHONY_AUTH_TOKEN or "").strip()
+
+    @property
+    def effective_exotel_wss_ticket_secret(self) -> str:
+        """
+        Resolves the HMAC signing secret for short-lived Exotel WSS handshake tickets.
+        Uses dedicated EXOTEL_WSS_TICKET_SECRET when configured, or a domain-separated
+        HMAC key derived from effective_voicelink_auth_token so permanent tokens are
+        never reused verbatim as ticket signing keys.
+        """
+        explicit = (self.EXOTEL_WSS_TICKET_SECRET or "").strip()
+        if explicit:
+            return explicit
+        base = self.effective_voicelink_auth_token
+        if not base:
+            return ""
+        return hmac.new(
+            base.encode("utf-8"),
+            b"citylinc:exotel_wss_ticket_v1",
+            hashlib.sha256,
+        ).hexdigest()
 
     @property
     def has_policy_admin_key(self) -> bool:
@@ -598,10 +633,11 @@ def validate_webhook_auth_token(token: Optional[str], min_length: int = 16) -> T
 def validate_trusted_proxy_config(
     admin_trusted_proxies: List[str],
     forwarded_allow_ips: str,
+    exotel_allowed_ips: Optional[List[str]] = None,
 ) -> None:
     """
     Fail-closed guard ensuring restricted environments never trust wildcard ('*')
-    or all-IPv4/IPv6 ('0.0.0.0/0', '::/0') forwarded proxy sources.
+    or all-IPv4/IPv6 ('0.0.0.0/0', '::/0') forwarded proxy or Exotel IP sources.
     """
     unsafe_tokens = {"*", "0.0.0.0/0", "::/0"}
     for entry in admin_trusted_proxies or []:
@@ -614,6 +650,22 @@ def validate_trusted_proxy_config(
             raise ValueError(
                 "[Security] Startup rejected: Wildcard/global CIDR is not permitted in FORWARDED_ALLOW_IPS."
             )
+    for entry in exotel_allowed_ips or []:
+        clean = (entry or "").strip()
+        if not clean:
+            continue
+        if clean in unsafe_tokens:
+            raise ValueError(
+                "[Security] Startup rejected: Wildcard/global CIDR is not permitted in EXOTEL_ALLOWED_IPS."
+            )
+        try:
+            net = ipaddress.ip_network(clean, strict=False)
+            if net.prefixlen == 0:
+                raise ValueError("Zero-prefix CIDR is not permitted in EXOTEL_ALLOWED_IPS.")
+        except ValueError as exc:
+            raise ValueError(
+                f"[Security] Startup rejected: Invalid IP/CIDR entry in EXOTEL_ALLOWED_IPS: {exc}"
+            ) from exc
 
 
 settings = Settings()

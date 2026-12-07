@@ -46,17 +46,40 @@ def _enforce_startup_security_gates():
 
     if settings.ENVIRONMENT == "production" and settings.WEBHOOK_AUTH_REQUIRED:
         ok_wh, wh_reason = validate_webhook_auth_token(settings.effective_voicelink_auth_token)
-        if not ok_wh:
+        ok_basic = bool(
+            settings.EXOTEL_VOICEBOT_BASIC_USER
+            and validate_webhook_auth_token(settings.EXOTEL_VOICEBOT_BASIC_PASS)[0]
+        )
+        ok_ip_allowlist = bool(settings.EXOTEL_ALLOWED_IPS)
+        if not (ok_wh or ok_basic or ok_ip_allowlist):
             raise ValueError(
                 f"[Security] Startup rejected: Missing or insecure telephony webhook token ({wh_reason}). "
                 "Configure a strong VOICELINK_AUTH_TOKEN or TELEPHONY_AUTH_TOKEN (>= 16 characters), "
+                "dedicated Basic Auth credentials, or EXOTEL_ALLOWED_IPS, "
                 "or set WEBHOOK_AUTH_REQUIRED=false only if telephony webhooks are disabled."
             )
+        if settings.EXOTEL_WSS_TICKET_SECRET:
+            ok_tk, tk_reason = validate_webhook_auth_token(settings.EXOTEL_WSS_TICKET_SECRET)
+            if not ok_tk:
+                raise ValueError(
+                    f"[Security] Startup rejected: Invalid EXOTEL_WSS_TICKET_SECRET ({tk_reason})."
+                )
+        if settings.EXOTEL_VOICEBOT_BASIC_USER or settings.EXOTEL_VOICEBOT_BASIC_PASS:
+            if not settings.EXOTEL_VOICEBOT_BASIC_USER:
+                raise ValueError(
+                    "[Security] Startup rejected: EXOTEL_VOICEBOT_BASIC_PASS requires EXOTEL_VOICEBOT_BASIC_USER."
+                )
+            ok_bp, bp_reason = validate_webhook_auth_token(settings.EXOTEL_VOICEBOT_BASIC_PASS)
+            if not ok_bp:
+                raise ValueError(
+                    f"[Security] Startup rejected: Invalid EXOTEL_VOICEBOT_BASIC_PASS ({bp_reason})."
+                )
 
     if settings.ENVIRONMENT in ("production", "staging"):
         validate_trusted_proxy_config(
             list(settings.ADMIN_TRUSTED_PROXY_IPS),
             settings.FORWARDED_ALLOW_IPS,
+            list(settings.EXOTEL_ALLOWED_IPS),
         )
 
     cors_origins, cors_allow_credentials = resolve_cors_settings(

@@ -16,11 +16,16 @@ import re
 import hmac
 import time
 import base64
+import binascii
+import hashlib
+import ipaddress
 import json
 import logging
 import asyncio
+import secrets
+import threading
 import urllib.parse
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Mapping, Tuple
 from fastapi import (
     APIRouter,
     Depends,
@@ -35,6 +40,7 @@ from fastapi import (
 )
 
 from backend.app.core.admin_auth import (
+    extract_client_ip,
     mask_caller_identifier,
     mask_pii_text,
     record_admin_audit_log,
@@ -68,7 +74,12 @@ from backend.app.services.number_formatter import format_text_for_speech
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
 from backend.app.services.acoustic_tuner import calculate_adaptive_silence_threshold
 from backend.app.orchestrator.conversation_manager import conversation_manager
-from backend.app.services.session_store import SessionConflictError, SessionStoreUnavailableError
+from backend.app.services.session_store import (
+    RedisSessionStore,
+    SessionConflictError,
+    SessionStoreUnavailableError,
+    session_store,
+)
 from backend.app.integrations.telephony.exotel_client import exotel_client
 from backend.app.database.call_storage import call_storage
 from backend.app.core.logging import set_correlation_id, clear_correlation_id
@@ -168,48 +179,313 @@ async def stream_pcma_chunks_with_jitter_buffer(
     )
 
 
+_WS_TICKET_SIG_RE = re.compile(r"^[0-9a-f]{12}\.[0-9a-f]{32}$")
+_WS_TICKET_NONCE_LOCK = threading.Lock()
+_WS_TICKET_NONCES: Dict[str, float] = {}
+_EXOTEL_MAX_QUERY_PARAMS = 3
+_EXOTEL_MAX_URL_LENGTH = 256
+
+
+def _is_auth_required() -> bool:
+    """Returns True when telephony authentication must fail closed."""
+    env_norm = (settings.ENVIRONMENT or "").strip().lower()
+    return env_norm == "production" or bool(getattr(settings, "WEBHOOK_AUTH_REQUIRED", False))
+
+
+def _has_any_exotel_auth_configured() -> bool:
+    """Returns True if at least one Exotel/VoiceLink authentication factor is configured."""
+    basic_user = (getattr(settings, "EXOTEL_VOICEBOT_BASIC_USER", "") or "").strip()
+    basic_pass = (getattr(settings, "EXOTEL_VOICEBOT_BASIC_PASS", "") or "").strip()
+    basic_configured = bool(basic_user and (basic_pass or settings.effective_voicelink_auth_token))
+    return bool(
+        settings.effective_voicelink_auth_token
+        or basic_configured
+        or getattr(settings, "EXOTEL_ALLOWED_IPS", None)
+        or (getattr(settings, "EXOTEL_WSS_TICKET_SECRET", "") or "").strip()
+    )
+
+
+def _is_exotel_ip_allowed(conn: Any) -> bool:
+    """
+    Validates source IP through trusted-proxy-aware extract_client_ip().
+    Spoofed X-Forwarded-For values from untrusted peers are ignored by extract_client_ip().
+    """
+    allowed_entries = getattr(settings, "EXOTEL_ALLOWED_IPS", None) or []
+    if not allowed_entries:
+        return False
+    client_ip_str = extract_client_ip(conn)
+    if not client_ip_str:
+        return False
+    try:
+        client_ip = ipaddress.ip_address(client_ip_str)
+    except ValueError:
+        return False
+    for raw_entry in allowed_entries:
+        entry = (raw_entry or "").strip()
+        if not entry or entry in ("*", "0.0.0.0/0", "::/0"):
+            continue
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+            if net.prefixlen == 0:
+                continue
+            if client_ip in net:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _verify_basic_auth_header(auth_header: Optional[str]) -> bool:
+    """
+    Verifies HTTP Basic Authentication (`Authorization: Basic <base64(user:pass)>`)
+    using constant-time comparison without logging headers or credentials.
+    """
+    expected_user = (getattr(settings, "EXOTEL_VOICEBOT_BASIC_USER", "") or "").strip()
+    expected_pass = (
+        getattr(settings, "EXOTEL_VOICEBOT_BASIC_PASS", "") or settings.effective_voicelink_auth_token
+    ).strip()
+    if not expected_user or not expected_pass or not auth_header:
+        return False
+
+    parts = auth_header.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "basic":
+        return False
+    b64_token = parts[1].strip()
+    if not b64_token:
+        return False
+
+    try:
+        decoded_bytes = base64.b64decode(b64_token.encode("ascii"), validate=True)
+        decoded = decoded_bytes.decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return False
+
+    user, sep, passwd = decoded.partition(":")
+    if sep != ":":
+        return False
+    return hmac.compare_digest(user, expected_user) and hmac.compare_digest(passwd, expected_pass)
+
+
+def _verify_bearer_or_custom_token(
+    headers: Mapping[str, str],
+    auth_header: Optional[str] = None,
+) -> bool:
+    """Verifies VoiceLink Bearer/Token or custom header tokens in constant time."""
+    token_configured = settings.effective_voicelink_auth_token
+    if not token_configured:
+        return False
+
+    raw_auth = auth_header if auth_header is not None else headers.get("authorization")
+    if raw_auth:
+        parts = raw_auth.strip().split(" ", 1)
+        if len(parts) == 2 and parts[0].lower() in ("bearer", "token"):
+            clean_auth = parts[1].strip()
+            if clean_auth and hmac.compare_digest(clean_auth, token_configured):
+                return True
+
+    custom_header = (headers.get("x-voicelink-token") or headers.get("x-api-key") or "").strip()
+    if custom_header and hmac.compare_digest(custom_header, token_configured):
+        return True
+    return False
+
+
+def _get_replay_redis_client() -> Optional[Any]:
+    """Resolves active Redis client for cross-worker WSS ticket replay protection."""
+    if isinstance(session_store, RedisSessionStore):
+        return getattr(session_store, "client", None)
+    return getattr(context_engine, "redis_client", None)
+
+
+def _record_ws_ticket_nonce_once(replay_digest: str, ttl_seconds: int) -> bool:
+    """
+    Atomically records a single-use WSS handshake ticket digest across workers.
+    Fails closed in production/staging if atomic Redis replay protection is unavailable.
+    Returns True only on first use; rejects replays.
+    """
+    bounded_ttl = max(1, int(ttl_seconds))
+    env_norm = (settings.ENVIRONMENT or "").strip().lower()
+    restricted_env = env_norm in ("production", "staging")
+    redis_client = _get_replay_redis_client()
+
+    if redis_client is not None:
+        try:
+            key = f"citylinc:exotel_ws_ticket:{replay_digest}"
+            return bool(redis_client.set(key, "1", nx=True, ex=bounded_ttl))
+        except Exception as exc:
+            logger.error("[VoiceLinkWS] Redis ticket replay check error: %s", type(exc).__name__)
+            if restricted_env:
+                return False
+    elif restricted_env:
+        logger.error(
+            "[VoiceLinkWS] Rejecting WSS ticket in %s mode: atomic Redis replay store unavailable.",
+            env_norm,
+        )
+        return False
+
+    # Process-local TTL fallback for development/test environments only.
+    now = time.time()
+    with _WS_TICKET_NONCE_LOCK:
+        expired = [k for k, exp_ts in _WS_TICKET_NONCES.items() if exp_ts <= now]
+        for k in expired:
+            _WS_TICKET_NONCES.pop(k, None)
+        if replay_digest in _WS_TICKET_NONCES:
+            return False
+        if len(_WS_TICKET_NONCES) >= 10000:
+            oldest_key = next(iter(_WS_TICKET_NONCES))
+            _WS_TICKET_NONCES.pop(oldest_key, None)
+        _WS_TICKET_NONCES[replay_digest] = now + bounded_ttl
+        return True
+
+
+def _mint_exotel_ws_ticket(call_sid: str) -> Optional[Tuple[str, str]]:
+    """
+    Mints a short-lived, call-bound, single-use HMAC-SHA256 ticket for the
+    dynamic resolver -> WSS handshake without placing permanent secrets in URLs.
+    """
+    secret = (settings.effective_exotel_wss_ticket_secret or "").strip()
+    clean_sid = (call_sid or "").strip()
+    if not secret or not clean_sid:
+        return None
+    ttl = max(30, min(300, int(getattr(settings, "EXOTEL_WS_TICKET_TTL_SECONDS", 120))))
+    exp = str(int(time.time()) + ttl)
+    nonce = secrets.token_hex(6)
+    msg = f"{clean_sid}|{exp}|{nonce}".encode("utf-8")
+    mac = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:32]
+    return exp, f"{nonce}.{mac}"
+
+
+def _verify_and_consume_ws_ticket(
+    call_sid: Optional[str],
+    exp_raw: Optional[str],
+    sig_raw: Optional[str],
+) -> bool:
+    """Validates HMAC signature, call_sid binding, expiry window, and single-use replay."""
+    secret = (settings.effective_exotel_wss_ticket_secret or "").strip()
+    clean_sid = (call_sid or "").strip()
+    clean_exp = (exp_raw or "").strip()
+    clean_sig = (sig_raw or "").strip().lower()
+
+    if not secret or not clean_sid or not clean_exp.isdigit():
+        return False
+    if not _WS_TICKET_SIG_RE.match(clean_sig):
+        return False
+
+    ttl = max(30, min(300, int(getattr(settings, "EXOTEL_WS_TICKET_TTL_SECONDS", 120))))
+    now = int(time.time())
+    exp_int = int(clean_exp)
+    if exp_int < now or exp_int > now + ttl + 30:
+        return False
+
+    nonce, _, mac = clean_sig.partition(".")
+    msg = f"{clean_sid}|{clean_exp}|{nonce}".encode("utf-8")
+    expected_mac = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(mac, expected_mac):
+        return False
+
+    replay_digest = hashlib.sha256(msg).hexdigest()
+    return _record_ws_ticket_nonce_once(replay_digest, (exp_int - now) + 30)
+
+
+def _build_exotel_stream_url(host: str, call_sid: Optional[str]) -> str:
+    """
+    Constructs the dynamic WSS URL without caller PII or permanent secrets.
+    Enforces Exotel's maximum 3 query parameters and 256-character URL limit.
+    """
+    base_url = f"wss://{host}/api/telephony/exotel/stream"
+    stream_params: Dict[str, str] = {}
+    if call_sid:
+        stream_params["call_sid"] = call_sid
+    ticket = _mint_exotel_ws_ticket(call_sid or "")
+    if ticket is not None:
+        exp, sig = ticket
+        stream_params["exp"] = exp
+        stream_params["sig"] = sig
+
+    if len(stream_params) > _EXOTEL_MAX_QUERY_PARAMS:
+        raise ValueError("Exotel stream URL exceeds maximum 3 custom query parameters.")
+    query_str = urllib.parse.urlencode(stream_params)
+    full_url = f"{base_url}?{query_str}" if query_str else base_url
+    if len(full_url) > _EXOTEL_MAX_URL_LENGTH:
+        raise ValueError(
+            f"Exotel stream URL length ({len(full_url)}) exceeds 256-character carrier limit."
+        )
+    return full_url
+
+
 def _verify_voicelink_auth(request: Request, auth_header: Optional[str] = None) -> bool:
     """
-    Verifies VoiceLink request authentication against VOICELINK_AUTH_TOKEN / TELEPHONY_AUTH_TOKEN.
-    Checks:
-    1. Query parameter: ?token=... or ?api_key=...
-    2. Header: Authorization: Bearer ... or Token ...
-    3. Header: X-VoiceLink-Token: ... or X-Api-Key: ...
-    Production fails closed if no token is configured (blank tokens NEVER enable
-    unauthenticated production webhooks). Non-production preserves local dev open webhooks
-    only when WEBHOOK_AUTH_REQUIRED is False and no token is configured.
+    Verifies HTTP VoiceLink / Exotel Dynamic Resolver requests.
+    Supports:
+    1. HTTP Basic Auth (`Authorization: Basic <base64>`)
+    2. `Authorization: Bearer ...` / `Token ...` and `X-VoiceLink-Token` / `X-Api-Key`
+    3. Trusted-proxy-aware Exotel IP allowlisting (`EXOTEL_ALLOWED_IPS`)
+    4. Optional `?token=` / `?api_key=` ONLY when `WEBHOOK_QUERY_TOKEN_ENABLED` is True
+    Production fails closed when auth is required and no valid factor passes.
     """
-    token_configured = settings.effective_voicelink_auth_token
-    env_norm = (settings.ENVIRONMENT or "").strip().lower()
-    auth_required = env_norm == "production" or bool(getattr(settings, "WEBHOOK_AUTH_REQUIRED", False))
-
-    if not token_configured:
+    auth_required = _is_auth_required()
+    if not _has_any_exotel_auth_configured():
         if auth_required:
             logger.warning(
-                "[VoiceLink] Rejecting unauthenticated webhook in %s mode: webhook token not configured.",
-                env_norm or "restricted",
+                "[VoiceLink] Rejecting unauthenticated webhook in %s mode: auth not configured.",
+                (settings.ENVIRONMENT or "restricted").strip().lower(),
             )
             return False
         return True
 
-    # 1. Check query parameters
-    query_token = (request.query_params.get("token") or request.query_params.get("api_key") or "").strip()
-    if query_token and hmac.compare_digest(query_token, token_configured):
+    if _verify_bearer_or_custom_token(request.headers, auth_header=auth_header):
         return True
 
-    # 2. Check Authorization header
-    auth = auth_header or request.headers.get("authorization")
-    if auth:
-        clean_auth = auth.replace("Bearer ", "").replace("Token ", "").strip()
-        if clean_auth and hmac.compare_digest(clean_auth, token_configured):
+    if _verify_basic_auth_header(auth_header or request.headers.get("authorization")):
+        return True
+
+    if _is_exotel_ip_allowed(request):
+        return True
+
+    if getattr(settings, "WEBHOOK_QUERY_TOKEN_ENABLED", False) and settings.effective_voicelink_auth_token:
+        query_token = (request.query_params.get("token") or request.query_params.get("api_key") or "").strip()
+        if query_token and hmac.compare_digest(query_token, settings.effective_voicelink_auth_token):
             return True
 
-    # 3. Check custom provider header
-    custom_header = (request.headers.get("x-voicelink-token") or request.headers.get("x-api-key") or "").strip()
-    if custom_header and hmac.compare_digest(custom_header, token_configured):
-        return True
-
     return False
+
+
+def _verify_exotel_ws_auth(websocket: WebSocket) -> Tuple[bool, Optional[str], str]:
+    """
+    Authenticates Exotel/VoiceLink WebSocket connections BEFORE `websocket.accept()`.
+    Never accepts permanent secrets in query parameters.
+    Returns (authorized, bound_call_sid, auth_method).
+    """
+    auth_required = _is_auth_required()
+    if not _has_any_exotel_auth_configured():
+        if auth_required:
+            return False, None, "unconfigured"
+        return True, None, "open_dev"
+
+    q_call_sid = (
+        websocket.query_params.get("call_sid")
+        or websocket.query_params.get("CallSid")
+        or websocket.query_params.get("call_id")
+        or websocket.query_params.get("CallId")
+        or websocket.query_params.get("sid")
+    )
+    q_exp = websocket.query_params.get("exp")
+    q_sig = websocket.query_params.get("sig")
+
+    if q_exp is not None or q_sig is not None:
+        if _verify_and_consume_ws_ticket(q_call_sid, q_exp, q_sig):
+            return True, (q_call_sid or "").strip(), "wss_ticket"
+        return False, None, "invalid_or_replayed_ticket"
+
+    if _verify_basic_auth_header(websocket.headers.get("authorization")):
+        return True, None, "basic_auth"
+
+    if _verify_bearer_or_custom_token(websocket.headers):
+        return True, None, "bearer_or_header"
+
+    if _is_exotel_ip_allowed(websocket):
+        return True, None, "ip_allowlist"
+
+    return False, None, "rejected"
 
 
 def _verify_replay_safety(payload: Dict[str, Any], max_skew_seconds: int = 300) -> bool:
@@ -285,14 +561,23 @@ async def voicelink_incoming_call(
         request.query_params.get("CallFrom") or
         request.query_params.get("From")
     )
-    provider_call_id = (
-        payload.get("CallSid") or
-        payload.get("call_id") or
-        payload.get("CallId") or
-        payload.get("sid") or
-        request.query_params.get("CallSid") or
-        f"vl_{int(time.time()*1000)}"
+    is_dynamic_resolver = request.url.path.endswith("/stream")
+    explicit_call_sid = (
+        payload.get("CallSid")
+        or payload.get("call_sid")
+        or payload.get("call_id")
+        or payload.get("CallId")
+        or payload.get("sid")
+        or request.query_params.get("CallSid")
+        or request.query_params.get("call_sid")
     )
+    if is_dynamic_resolver and not explicit_call_sid:
+        logger.warning("[VoiceLink] Dynamic resolver rejected request missing CallSid.")
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="Missing CallSid for Voicebot stream resolution.",
+        )
+    provider_call_id = explicit_call_sid or f"vl_{int(time.time()*1000)}"
     set_correlation_id(provider_call_id)
 
     # Check caller against daily limit
@@ -362,16 +647,7 @@ async def voicelink_incoming_call(
         should_return_xml = "xml" in accept_h
 
     host = request.headers.get("x-forwarded-host") or request.headers.get("host", "localhost:8000")
-    full_wss_url = f"wss://{host}/api/telephony/exotel/stream"
-
-    # Phase H2: Propagate CallSid and caller identity on WebSocket stream URL
-    stream_params = {}
-    if provider_call_id:
-        stream_params["call_sid"] = provider_call_id
-    if check.normalized_phone:
-        stream_params["caller"] = check.normalized_phone
-    query_str = urllib.parse.urlencode(stream_params)
-    stream_url_with_params = f"{full_wss_url}?{query_str}" if query_str else full_wss_url
+    stream_url_with_params = _build_exotel_stream_url(host, provider_call_id)
 
     if check.allowed:
         logger.info(
@@ -423,7 +699,11 @@ async def voicelink_incoming_call(
         # 1. Exotel Voicebot / Stream Applet Dynamic URL Handshake:
         # Exotel sends a GET request to the applet URL and strictly requires JSON: {"url": "wss://..."}
         if request.url.path.endswith("/stream"):
-            logger.info(f"[VoiceLink] Exotel Voicebot dynamic handshake -> returning WebSocket URL: {stream_url_with_params}")
+            logger.info(
+                "[VoiceLink] Exotel Voicebot dynamic handshake allowed for call_id=%s | caller=%s",
+                provider_call_id,
+                check.masked_phone or "none",
+            )
             return {
                 "url": stream_url_with_params,
                 "websocket_url": stream_url_with_params,
@@ -647,8 +927,17 @@ async def voicelink_websocket_stream(websocket: WebSocket):
     - Ambient/off-domain speech noise suppression
     - 180s hard timeout enforcement
     """
+    authorized, ticket_call_sid, auth_method = _verify_exotel_ws_auth(websocket)
+    if not authorized:
+        logger.warning(
+            "[VoiceLinkWS] Unauthorized WebSocket handshake rejected before accept (reason=%s).",
+            auth_method,
+        )
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
+
     await websocket.accept()
-    logger.info("[VoiceLinkWS] Telephony carrier connected to /stream")
+    logger.info("[VoiceLinkWS] Telephony carrier connected to /stream (auth=%s)", auth_method)
 
     call_id: Optional[str] = None
     stream_sid: Optional[str] = None
@@ -658,28 +947,47 @@ async def voicelink_websocket_stream(websocket: WebSocket):
     start_event_received = False
     pre_start_pcm16k_buffer = bytearray()
 
-    # Phase H2: Inherit CallSid and caller identity from WebSocket query parameters if present
+    # Phase H2: Inherit CallSid from authenticated ticket or connection query parameters
     query_call_id = (
-        websocket.query_params.get("call_sid") or
-        websocket.query_params.get("CallSid") or
-        websocket.query_params.get("call_id") or
-        websocket.query_params.get("CallId") or
-        websocket.query_params.get("sid")
-    )
-    query_caller = (
-        websocket.query_params.get("caller") or
-        websocket.query_params.get("From") or
-        websocket.query_params.get("from") or
-        websocket.query_params.get("phone")
+        ticket_call_sid
+        or websocket.query_params.get("call_sid")
+        or websocket.query_params.get("CallSid")
+        or websocket.query_params.get("call_id")
+        or websocket.query_params.get("CallId")
+        or websocket.query_params.get("sid")
     )
     if query_call_id:
-        call_id = query_call_id
+        call_id = query_call_id.strip()
         set_correlation_id(call_id)
-        logger.info(f"[VoiceLinkWS] Inherited CallSid from connection query params: {call_id}")
-    if query_caller:
-        from backend.app.services.phone_normalizer import normalize_mobile_number
-        is_val, norm_phone, _ = normalize_mobile_number(query_caller.replace(" ", "+"))
-        caller_phone = norm_phone if is_val and norm_phone else query_caller
+        logger.info(f"[VoiceLinkWS] Bound CallSid at handshake: {call_id}")
+
+        # Recover pre-warmed caller identity from Redis/session store without exposing it in WSS URL
+        try:
+            prewarmed_sess = conversation_manager.get_session(call_id)
+            if prewarmed_sess and getattr(prewarmed_sess, "caller_phone", None):
+                caller_phone = prewarmed_sess.caller_phone
+        except Exception:
+            pass
+        if not caller_phone:
+            try:
+                prewarmed_ctx = context_engine.get_context(call_id)
+                if prewarmed_ctx and getattr(prewarmed_ctx, "caller_phone", None):
+                    caller_phone = prewarmed_ctx.caller_phone
+            except Exception:
+                pass
+
+    # Legacy query caller fallback preserved only for non-ticket open local development tests
+    if not caller_phone and not ticket_call_sid and not _is_auth_required():
+        query_caller = (
+            websocket.query_params.get("caller")
+            or websocket.query_params.get("From")
+            or websocket.query_params.get("from")
+            or websocket.query_params.get("phone")
+        )
+        if query_caller:
+            from backend.app.services.phone_normalizer import normalize_mobile_number
+            is_val, norm_phone, _ = normalize_mobile_number(query_caller.replace(" ", "+"))
+            caller_phone = norm_phone if is_val and norm_phone else query_caller
 
     # Carrier audio format negotiation (defaults to Exotel native audio/x-raw @ 8000Hz)
     carrier_encoding = "audio/x-raw"
@@ -1023,18 +1331,42 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     stream_sid or
                     f"stream_{int(time.time()*1000)}"
                 )
-                call_id = (
-                    start_data.get("call_sid") or
-                    start_data.get("call_id") or
-                    call_id or
-                    stream_sid
+                start_call_sid = (
+                    start_data.get("call_sid")
+                    or start_data.get("call_id")
+                    or start_data.get("CallSid")
+                    or event.get("call_sid")
                 )
+                if ticket_call_sid:
+                    if start_call_sid and start_call_sid.strip() != ticket_call_sid:
+                        logger.warning(
+                            "[VoiceLinkWS] CallSid mismatch between authenticated ticket (%s) and start event (%s). Closing.",
+                            ticket_call_sid,
+                            start_call_sid,
+                        )
+                        await websocket.close(code=1008, reason="CallSid mismatch")
+                        return
+                    call_id = ticket_call_sid
+                else:
+                    if _is_auth_required() and not (start_call_sid or call_id):
+                        logger.warning("[VoiceLinkWS] Missing authenticated CallSid on start event. Closing.")
+                        await websocket.close(code=1008, reason="Missing CallSid")
+                        return
+                    call_id = start_call_sid or call_id or stream_sid
+
                 caller_phone = (
                     start_data.get("from") or
                     start_data.get("From") or
                     start_data.get("caller") or
                     caller_phone
                 )
+                if not caller_phone and call_id:
+                    try:
+                        prewarmed_sess = conversation_manager.get_session(call_id)
+                        if prewarmed_sess and getattr(prewarmed_sess, "caller_phone", None):
+                            caller_phone = prewarmed_sess.caller_phone
+                    except Exception:
+                        pass
 
                 # Detect carrier audio format from start parameters
                 media_format = start_data.get("media_format") or {}
