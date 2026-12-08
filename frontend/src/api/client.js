@@ -390,4 +390,126 @@ export const adminApi = {
   // Public Geo/Location Routes (Read-only coordinates for route map display)
   getLocationRouteDetail: (routeId, signal) =>
     rawRequest(`/api/locations/routes/${encodeURIComponent(String(routeId))}`, { signal }),
+
+  // Bus Pass Appointment Bookings, Centers & Slots
+  listPassCenters: (params, signal) =>
+    request(`/pass-centers${buildQuery(params)}`, { signal }),
+  createPassCenter: (payload) =>
+    request("/pass-centers", { method: "POST", body: JSON.stringify(payload) }),
+  updatePassCenter: (centerId, payload) =>
+    request(`/pass-centers/${encodeURIComponent(centerId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  listPassSlots: (params, signal) =>
+    request(`/pass-slots${buildQuery(params)}`, { signal }),
+  generatePassSlots: (payload) =>
+    request("/pass-slots/generate", { method: "POST", body: JSON.stringify(payload) }),
+  updatePassSlot: (slotId, payload) =>
+    request(`/pass-slots/${encodeURIComponent(slotId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  listBookings: (params, signal) =>
+    request(`/bookings${buildQuery(params)}`, { signal }),
+  getBookingDetail: (bookingId, signal) =>
+    request(`/bookings/${encodeURIComponent(bookingId)}`, { signal }),
+  createBooking: (payload, idempotencyKey) =>
+    request("/bookings", {
+      method: "POST",
+      headers: idempotencyKey ? { "Idempotency-Key": String(idempotencyKey) } : undefined,
+      body: JSON.stringify(payload),
+    }),
+  cancelBooking: (bookingId, reason) =>
+    request(`/bookings/${encodeURIComponent(bookingId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason: reason || undefined }),
+    }),
+  rescheduleBooking: (bookingId, payload) =>
+    request(`/bookings/${encodeURIComponent(bookingId)}/reschedule`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateBookingStatus: (bookingId, payload) =>
+    request(`/bookings/${encodeURIComponent(bookingId)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  getBookingHistory: (bookingId, signal) =>
+    request(`/bookings/${encodeURIComponent(bookingId)}/history`, { signal }),
+  exportBookings: (params, format = "csv") =>
+    downloadWithAuth(
+      `/bookings/export${buildQuery({ ...params, format })}`,
+      `citylinc_pass_bookings.${format}`
+    ),
 };
+
+/**
+ * Connects to authenticated SSE stream /api/admin/bookings/stream using Bearer header
+ * (never placing JWT tokens in query strings). Invokes onEvent({ event, data }).
+ */
+export function subscribeBookingStream({ signal, onEvent, onStatusChange }) {
+  const token = getStoredToken();
+  if (!token) {
+    onStatusChange?.("polling");
+    return;
+  }
+  const url = `${getApiOrigin()}/api/admin/bookings/stream`;
+
+  (async () => {
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "text/event-stream",
+        },
+        signal,
+      });
+      if (resp.status === 401) {
+        setStoredToken(null);
+        if (onUnauthorizedHandler) onUnauthorizedHandler();
+        onStatusChange?.("error");
+        return;
+      }
+      if (!resp.ok || !resp.body || typeof resp.body.getReader !== "function") {
+        onStatusChange?.("polling");
+        return;
+      }
+      onStatusChange?.("live");
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      while (!signal?.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop() || "";
+        for (const block of blocks) {
+          if (!block.trim() || block.startsWith(":")) continue;
+          let evName = "message";
+          let dataStr = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) evName = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          }
+          if (dataStr) {
+            try {
+              onEvent?.({ event: evName, data: JSON.parse(dataStr) });
+            } catch {
+              onEvent?.({ event: evName, data: { raw: dataStr } });
+            }
+          }
+        }
+      }
+      if (!signal?.aborted) onStatusChange?.("polling");
+    } catch (err) {
+      if (!isAbortError(err) && !signal?.aborted) {
+        onStatusChange?.("polling");
+      }
+    }
+  })();
+}

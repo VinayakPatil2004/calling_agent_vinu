@@ -22,15 +22,17 @@ DEFAULT_CACHE_DIR = Path(__file__).resolve().parent.parent.parent.parent / "data
 class DynamicTTSCache:
     """
     Two-tier (In-Memory LRU + Persistent Disk) Text-to-Speech Cache.
-    Guarantees 0ms latency and 0 Sarvam credit usage on identical voice queries.
+    Provider- and voice-isolated using a versioned namespace so legacy
+    provider-ambiguous disk entries are never reused across providers.
     """
+    CACHE_KEY_NAMESPACE = "v2"
 
     def __init__(self, cache_dir: Optional[Path] = None, max_memory_entries: int = 500):
         self.cache_dir = cache_dir or DEFAULT_CACHE_DIR
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.max_memory_entries = max_memory_entries
 
-        # In-memory LRU cache: cache_key -> dict(audio_bytes, audio_base64, format, text, meta)
+        # In-memory LRU cache: cache_key -> dict(audio_bytes, audio_base64, format, text, provider, voice, model)
         self._memory_cache: collections.OrderedDict[str, Dict[str, Any]] = collections.OrderedDict()
 
         # Telemetry & Cost Savings Metrics
@@ -84,14 +86,23 @@ class DynamicTTSCache:
         speaker: str = "shubh",
         pace: float = 1.0,
         model: str = "bulbul:v3",
-        codec: str = "mp3"
+        codec: str = "mp3",
+        provider: str = "sarvam",
+        voice: Optional[str] = None,
     ) -> str:
         """
-        Generates a deterministic SHA-256 hash key based on all synthesis parameters.
+        Generates a deterministic versioned SHA-256 hash key isolated by provider,
+        actual voice identity, language, pace, model, codec, and normalized text.
         """
         clean_text = self.normalize_text(text)
         pace_str = f"{float(pace):.2f}"
-        raw_key = f"{clean_text}|{language_code}|{speaker}|{pace_str}|{model}|{codec}"
+        eff_provider = (provider or "sarvam").strip().lower()
+        eff_voice = (voice or speaker or "").strip()
+        eff_model = (model or "").strip()
+        raw_key = (
+            f"{self.CACHE_KEY_NAMESPACE}|{eff_provider}|{eff_voice}|"
+            f"{language_code}|{pace_str}|{eff_model}|{codec}|{clean_text}"
+        )
         return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
     def get(
@@ -102,18 +113,32 @@ class DynamicTTSCache:
         pace: float = 1.0,
         model: str = "bulbul:v3",
         codec: str = "mp3",
-        include_raw_bytes: bool = False
+        include_raw_bytes: bool = False,
+        provider: str = "sarvam",
+        voice: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """
-        Retrieves cached audio for the given synthesis parameters.
+        Retrieves cached audio for the given provider/voice and synthesis parameters.
         Checks In-Memory LRU first (0ms), then falls back to persistent disk.
-        Returns None if cache miss.
+        Returns None if cache miss or provider/voice metadata mismatch.
         """
         clean_text = self.normalize_text(text)
         if not clean_text:
             return None
 
-        key = self.compute_cache_key(clean_text, language_code, speaker, pace, model, codec)
+        eff_provider = (provider or "sarvam").strip().lower()
+        eff_voice = (voice or speaker or "").strip()
+        eff_model = (model or "").strip()
+        key = self.compute_cache_key(
+            clean_text,
+            language_code=language_code,
+            speaker=speaker,
+            pace=pace,
+            model=eff_model,
+            codec=codec,
+            provider=eff_provider,
+            voice=eff_voice,
+        )
 
         # 1. Tier 1: Check In-Memory LRU
         if key in self._memory_cache:
@@ -121,11 +146,23 @@ class DynamicTTSCache:
             # Move to end (most recently used)
             self._memory_cache.move_to_end(key)
             self._record_hit(clean_text)
-            logger.debug(f"[TTS Cache Hit (RAM)] Key: {key[:8]}... | Text: '{clean_text[:30]}...'")
+            logger.debug(
+                "[TTS Cache Hit (RAM)] key=%s provider=%s voice=%s lang=%s chars=%d",
+                key[:8],
+                eff_provider,
+                eff_voice,
+                language_code,
+                len(clean_text),
+            )
             res = {
                 "audio_base64": entry["audio_base64"],
                 "format": entry["format"],
                 "language_code": language_code,
+                "provider": entry.get("provider", eff_provider),
+                "voice": entry.get("voice", eff_voice),
+                "speaker": entry.get("voice", eff_voice),
+                "model": entry.get("model", eff_model),
+                "is_fallback": entry.get("provider", eff_provider) != "sarvam",
                 "cached": True,
                 "tier": "memory",
                 "cache_key": key,
@@ -141,14 +178,23 @@ class DynamicTTSCache:
 
         if audio_file.exists():
             try:
+                meta: Dict[str, Any] = {}
+                if meta_file.exists():
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    # Reject legacy or mismatched provider/voice disk entries
+                    if meta.get("namespace") != self.CACHE_KEY_NAMESPACE:
+                        self._stats["misses"] += 1
+                        return None
+                    if meta.get("provider") != eff_provider or (meta.get("voice") or meta.get("speaker")) != eff_voice:
+                        self._stats["misses"] += 1
+                        return None
+
                 audio_bytes = audio_file.read_bytes()
                 audio_base64 = base64.b64encode(audio_bytes).decode("ascii")
                 fmt = f"audio/{codec}"
 
-                # Update disk metadata hit count
                 if meta_file.exists():
                     try:
-                        meta = json.loads(meta_file.read_text(encoding="utf-8"))
                         meta["hit_count"] = meta.get("hit_count", 0) + 1
                         meta["last_accessed"] = time.time()
                         meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -160,15 +206,30 @@ class DynamicTTSCache:
                     "audio_base64": audio_base64,
                     "audio_bytes": audio_bytes,
                     "format": fmt,
-                    "text": clean_text
+                    "text": clean_text,
+                    "provider": eff_provider,
+                    "voice": eff_voice,
+                    "model": eff_model,
                 })
 
                 self._record_hit(clean_text)
-                logger.info(f"[TTS Cache Hit (Disk)] Key: {key[:8]}... | Text: '{clean_text[:30]}...' (Saved 1 Sarvam API call)")
+                logger.info(
+                    "[TTS Cache Hit (Disk)] key=%s provider=%s voice=%s lang=%s chars=%d",
+                    key[:8],
+                    eff_provider,
+                    eff_voice,
+                    language_code,
+                    len(clean_text),
+                )
                 res = {
                     "audio_base64": audio_base64,
                     "format": fmt,
                     "language_code": language_code,
+                    "provider": eff_provider,
+                    "voice": eff_voice,
+                    "speaker": eff_voice,
+                    "model": eff_model,
+                    "is_fallback": eff_provider != "sarvam",
                     "cached": True,
                     "tier": "disk",
                     "cache_key": key,
@@ -193,11 +254,13 @@ class DynamicTTSCache:
         model: str = "bulbul:v3",
         codec: str = "mp3",
         audio_base64: Optional[str] = None,
-        audio_bytes: Optional[bytes] = None
+        audio_bytes: Optional[bytes] = None,
+        provider: str = "sarvam",
+        voice: Optional[str] = None,
     ) -> Optional[str]:
         """
-        Stores freshly synthesized audio in both In-Memory LRU and Persistent Disk.
-        Accepts either audio_base64 or audio_bytes.
+        Stores freshly synthesized audio in both In-Memory LRU and Persistent Disk,
+        isolated by provider and actual voice identity.
         """
         clean_text = self.normalize_text(text)
         if not clean_text:
@@ -217,7 +280,19 @@ class DynamicTTSCache:
         if not audio_bytes or len(audio_bytes) < 32:
             return None
 
-        key = self.compute_cache_key(clean_text, language_code, speaker, pace, model, codec)
+        eff_provider = (provider or "sarvam").strip().lower()
+        eff_voice = (voice or speaker or "").strip()
+        eff_model = (model or "").strip()
+        key = self.compute_cache_key(
+            clean_text,
+            language_code=language_code,
+            speaker=speaker,
+            pace=pace,
+            model=eff_model,
+            codec=codec,
+            provider=eff_provider,
+            voice=eff_voice,
+        )
         fmt = f"audio/{codec}"
 
         # 1. Store in In-Memory LRU
@@ -225,7 +300,10 @@ class DynamicTTSCache:
             "audio_base64": audio_base64,
             "audio_bytes": audio_bytes,
             "format": fmt,
-            "text": clean_text
+            "text": clean_text,
+            "provider": eff_provider,
+            "voice": eff_voice,
+            "model": eff_model,
         })
 
         # 2. Persist to Disk asynchronously or synchronously
@@ -236,12 +314,15 @@ class DynamicTTSCache:
             audio_file.write_bytes(audio_bytes)
 
             meta = {
+                "namespace": self.CACHE_KEY_NAMESPACE,
                 "key": key,
+                "provider": eff_provider,
+                "voice": eff_voice,
                 "text": clean_text,
                 "language_code": language_code,
-                "speaker": speaker,
+                "speaker": eff_voice,
                 "pace": pace,
-                "model": model,
+                "model": eff_model,
                 "codec": codec,
                 "created_at": time.time(),
                 "hit_count": 0,
@@ -250,7 +331,14 @@ class DynamicTTSCache:
             }
             meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
             self._stats["total_cached_files"] = len(list(self.cache_dir.glob("*.meta.json")))
-            logger.debug(f"[TTS Cache Stored] Key: {key[:8]}... | Chars: {len(clean_text)} | Bytes: {len(audio_bytes)}")
+            logger.debug(
+                "[TTS Cache Stored] key=%s provider=%s voice=%s chars=%d bytes=%d",
+                key[:8],
+                eff_provider,
+                eff_voice,
+                len(clean_text),
+                len(audio_bytes),
+            )
         except Exception as ex:
             logger.error(f"Failed to persist TTS cache to disk: {ex}")
 

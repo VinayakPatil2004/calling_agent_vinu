@@ -64,14 +64,16 @@ from backend.app.services.audio_codec import (
     decode_audio_to_pcm16,
     chunk_pcma,
     chunk_pcm16,
-    calculate_pcm16_rms
+    calculate_pcm16_rms,
+    analyze_pcm16_segment,
 )
 from backend.app.services.telephony_monitor import telephony_monitor
 from backend.app.integrations.sarvam.stt import stt_client
 from backend.app.integrations.sarvam.tts import tts_client
-from backend.app.services.conversation_context import context_engine
+from backend.app.services.conversation_context import SessionLockAcquisitionError, context_engine
 from backend.app.services.number_formatter import format_text_for_speech
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
+from backend.app.services.voice_bookings import apply_voice_booking_result, maybe_commit_voice_booking
 from backend.app.services.acoustic_tuner import calculate_adaptive_silence_threshold
 from backend.app.orchestrator.conversation_manager import conversation_manager
 from backend.app.services.session_store import (
@@ -85,6 +87,9 @@ from backend.app.database.call_storage import call_storage
 from backend.app.core.logging import set_correlation_id, clear_correlation_id
 
 logger = logging.getLogger("citylinc.voicelink")
+
+_BARGE_IN_GRACE_SECONDS = 1.2
+_POST_PLAYBACK_ECHO_COOLDOWN_SECONDS = 0.65
 
 router = APIRouter(prefix="/api/telephony/exotel", tags=["VoiceLink Telephony"])
 
@@ -998,9 +1003,11 @@ async def voicelink_websocket_stream(websocket: WebSocket):
     speech_active = False
     silence_frames = 0
     consecutive_voice_frames = 0
+    voiced_pcm_bytes = 0
     barge_in_consecutive_frames = 0
     ambient_noise_rms = 250.0  # Adaptive baseline for telephone line
     playback_started_at = 0.0  # Timestamp when current bot playback began
+    playback_ended_at = 0.0    # Timestamp when last bot playback finished (post-TTS echo guard)
     utterance_start_time = 0.0  # Timestamp when speech started (for 8s cap)
     was_interrupted = False
     session_context_id: Optional[str] = None
@@ -1025,7 +1032,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
 
     async def _play_text_to_caller(text_to_speak: str, lang: str = "mr-IN"):
         """Synthesizes text and streams chunks to caller in negotiated telephony format with hardened fallback."""
-        nonlocal playback_started_at, was_interrupted
+        nonlocal playback_started_at, playback_ended_at, was_interrupted
         playback_started_at = time.time()
         was_interrupted = False
         chunks: List[bytes] = []
@@ -1061,6 +1068,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     )
 
             if chunks and stream_sid:
+                playback_started_at = time.time()
                 await stream_telephony_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
             elif stream_sid:
                 logger.warning(f"[VoiceLinkWS] Could not produce telephony chunks for text: '{text_to_speak[:50]}...'")
@@ -1068,6 +1076,9 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             logger.debug("[VoiceLinkWS] Outbound playback cancelled due to barge-in.")
         except Exception as e:
             logger.error(f"[VoiceLinkWS] Error during audio playback: {e}", exc_info=True)
+        finally:
+            if not was_interrupted:
+                playback_ended_at = time.time()
 
     async def _send_instant_thinking_chime():
         """Sends an instant 160ms acoustic thinking chime over WebSocket while STT/Context process."""
@@ -1091,12 +1102,59 @@ async def voicelink_websocket_stream(websocket: WebSocket):
         except Exception as e:
             logger.debug(f"[VoiceLinkWS] Instant thinking chime error: {e}")
 
-    async def _handle_complete_utterance(audio_pcm: bytes, default_lang: str):
+    async def _play_degraded_technical_recovery(lang_code: str) -> None:
+        if not stream_sid:
+            return
+        try:
+            from backend.app.services.response_orchestrator import DEGRADED_TECHNICAL_ERROR_PROMPTS
+            recovery_prompt = DEGRADED_TECHNICAL_ERROR_PROMPTS.get(lang_code, DEGRADED_TECHNICAL_ERROR_PROMPTS["mr-IN"])
+            await _play_text_to_caller(recovery_prompt, lang=lang_code)
+        except Exception as play_err:
+            logger.warning(f"[VoiceLinkWS] Recovery prompt speech failed, falling back to static audio: {play_err}")
+            from backend.app.services.audio_cache import audio_cache, SYSTEM_SERVICE_UNAVAILABLE_MR
+            raw_wav, _ = audio_cache.get_wav_audio(SYSTEM_SERVICE_UNAVAILABLE_MR)
+            if raw_wav:
+                chunks = wav_to_telephony_chunks(raw_wav, encoding=carrier_encoding, sample_rate=carrier_sample_rate)
+                if chunks:
+                    await stream_telephony_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
+
+    async def _handle_complete_utterance(audio_pcm: bytes, default_lang: str, echo_suspect: bool = False):
         """Processes collected caller utterance through STT -> Context Engine -> TTS with dynamic multilingual detection and language locking."""
         nonlocal was_interrupted, current_call_lang, turn_counter
         try:
-            # 1. Enforce language locking on mr-IN for Marathi calls to eliminate Tamil hallucinations
+            # 0. Pre-STT Speech Quality Gate: reject silence, DC hum, static, and brief noise bursts
             active_ctx = context_engine.get_context(session_context_id or call_id)
+            min_vad_rms = max(550.0, ambient_noise_rms * 1.65)
+            speech_metrics = analyze_pcm16_segment(
+                audio_pcm,
+                sample_rate=16000,
+                voice_rms_threshold=min_vad_rms,
+                min_voiced_ms=140.0,
+            )
+            echo_rejected = bool(echo_suspect and speech_metrics["voiced_ac_rms"] < max(1100.0, ambient_noise_rms * 2.5))
+            if not speech_metrics["is_probable_speech"] or echo_rejected:
+                reason = "post_tts_echo" if echo_rejected else speech_metrics["reason"]
+                logger.info(
+                    "[VoiceLinkVAD] Dropped audio segment before STT (reason=%s dur=%.1fms voiced=%.1fms ac_rms=%.1f zcr=%.4f)",
+                    reason,
+                    speech_metrics["duration_ms"],
+                    speech_metrics["voiced_ms"],
+                    speech_metrics["ac_rms"],
+                    speech_metrics["zcr"],
+                )
+                if was_interrupted:
+                    was_interrupted = False
+                return
+
+            logger.info(
+                "[VoiceLinkVAD] Accepted audio segment for STT (dur=%.1fms voiced=%.1fms ac_rms=%.1f zcr=%.4f)",
+                speech_metrics["duration_ms"],
+                speech_metrics["voiced_ms"],
+                speech_metrics["voiced_ac_rms"],
+                speech_metrics["zcr"],
+            )
+
+            # 1. Enforce language locking on mr-IN for Marathi calls to eliminate Tamil hallucinations
             is_locked = bool(active_ctx and getattr(active_ctx, "language_locked", False))
             ctx_lang = (getattr(active_ctx, "language", None) or current_call_lang)
 
@@ -1118,6 +1176,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             )
             raw_caller_text = stt_res.get("transcript", "").strip()
             sarvam_stt_lang = stt_res.get("language_code")
+            stt_confidence = stt_res.get("confidence")
 
             # 2. Defend against Tamil hallucinations:
             # Detect Tamil script (\u0B80-\u0BFF) or Tamil language code ("ta-IN", "ta", "tamil")
@@ -1135,6 +1194,21 @@ async def voicelink_websocket_stream(websocket: WebSocket):
 
             from backend.app.services.citylinc_knowledge import normalize_stt_phonetics
             caller_text = normalize_stt_phonetics(raw_caller_text).strip()
+
+            # 3. Guard against low-confidence / weak-audio single-word STT hallucinations ("हो", "ओके", "बला")
+            norm_tok = re.sub(r"[\u0964\u0965.,!?;:\"'“”‘’]+", "", caller_text).strip().lower()
+            is_short_hallucination_candidate = norm_tok in {"हो", "होय", "ओके", "अं", "हं", "बला", "yes", "ok", "okay", "hmm", "hm"}
+            weak_confidence = (stt_confidence is not None and float(stt_confidence) < 0.45 and len(caller_text.split()) <= 2)
+            borderline_audio = (speech_metrics["voiced_ms"] < 180.0 and speech_metrics["voiced_ac_rms"] < 750.0)
+            if caller_text and (weak_confidence or (is_short_hallucination_candidate and borderline_audio)):
+                logger.info(
+                    "[VoiceLinkSTT] Suppressed low-confidence/borderline short hallucination (tok_len=%d conf=%s voiced=%.1fms ac_rms=%.1f)",
+                    len(norm_tok),
+                    stt_confidence,
+                    speech_metrics["voiced_ms"],
+                    speech_metrics["voiced_ac_rms"],
+                )
+                caller_text = ""
 
             if not caller_text:
                 if was_interrupted:
@@ -1190,31 +1264,33 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 return
 
             resp_source = "gtfs_transit_engine"
+            final_intent = ctx_turn.get("intent")
+            was_llm_orchestrated = False
             if ctx_turn.get("handled_deterministically", True):
                 reply = ctx_turn.get("response_text", "")
                 speech_text = ctx_turn.get("speech_text") or format_text_for_speech(reply, lang=detected_lang)
                 resp_source = "gtfs_transit_engine" if "route_search" in ctx_turn.get("intent", "") else "policy_template"
             else:
+                was_llm_orchestrated = True
                 from backend.app.services.response_orchestrator import response_orchestrator
-                ctx_session = context_engine.get_context(session_context_id or call_id)
-                llm_messages = []
-                if ctx_session and ctx_session.last_response_text:
-                    llm_messages.append({"role": "assistant", "content": ctx_session.last_response_text})
-                llm_messages.append({"role": "user", "content": caller_text})
+                sid = session_context_id or call_id
+                llm_messages = context_engine.build_llm_history(sid, max_turns=3)
 
                 orch_res = await response_orchestrator.orchestrate(
                     user_query=caller_text,
-                    session_id=session_context_id or call_id,
+                    session_id=sid,
                     language=detected_lang,
                     conversation_history=llm_messages
                 )
                 reply = orch_res.text
                 speech_text = orch_res.speech_text
                 resp_source = orch_res.response_source
+                if orch_res.intent:
+                    final_intent = orch_res.intent
 
             cmp_res = maybe_create_voice_complaint(
                 call_id=call_id,
-                intent=ctx_turn.get("intent"),
+                intent=final_intent,
                 user_text=caller_text,
                 caller_phone=caller_phone,
                 language=detected_lang,
@@ -1224,6 +1300,29 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             reply, speech_text = apply_voice_complaint_result(
                 reply, speech_text, cmp_res, detected_lang, format_text_for_speech
             )
+
+            booking_res = maybe_commit_voice_booking(
+                call_id=call_id,
+                ctx_session=context_engine.get_context(session_context_id or call_id),
+                caller_phone=caller_phone,
+                language=detected_lang,
+                channel="telephony_exotel",
+            )
+            reply, speech_text = apply_voice_booking_result(
+                reply, speech_text, booking_res, detected_lang, format_text_for_speech
+            )
+
+            if was_llm_orchestrated and resp_source != "degraded_recovery" and reply and str(reply).strip():
+                try:
+                    context_engine.record_assistant_response(
+                        session_id=session_context_id or call_id,
+                        response_text=reply,
+                        expected_turn_id=ctx_turn.get("turn_id"),
+                        intent=final_intent,
+                        response_source=resp_source,
+                    )
+                except SessionLockAcquisitionError as lock_err:
+                    logger.warning(f"[VoiceLinkWS] Skipped final LLM context persistence for {call_id}: {lock_err}")
 
             await _play_text_to_caller(speech_text, lang=detected_lang)
 
@@ -1238,7 +1337,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                     bot_response=reply,
                     speech_text=speech_text,
                     language=detected_lang,
-                    intent=ctx_turn.get("intent"),
+                    intent=final_intent,
                     latency_ms=round((time.time() - playback_started_at) * 1000, 1) if playback_started_at else 0.0
                 )
                 call_storage.update_call_metadata(
@@ -1284,21 +1383,12 @@ async def voicelink_websocket_stream(websocket: WebSocket):
 
         except asyncio.CancelledError:
             logger.debug("[VoiceLinkWS] Utterance handling cancelled.")
+        except SessionLockAcquisitionError as lock_err:
+            logger.error(f"[VoiceLinkWS] Session lock acquisition failed for call_id={call_id}: {lock_err}")
+            await _play_degraded_technical_recovery(current_call_lang)
         except Exception as e:
             logger.error(f"[VoiceLinkWS] Error handling utterance: {e}", exc_info=True)
-            if stream_sid:
-                try:
-                    from backend.app.services.response_orchestrator import DEGRADED_TECHNICAL_ERROR_PROMPTS
-                    recovery_prompt = DEGRADED_TECHNICAL_ERROR_PROMPTS.get(current_call_lang, DEGRADED_TECHNICAL_ERROR_PROMPTS["mr-IN"])
-                    await _play_text_to_caller(recovery_prompt, lang=current_call_lang)
-                except Exception as play_err:
-                    logger.warning(f"[VoiceLinkWS] Recovery prompt speech failed, falling back to static audio: {play_err}")
-                    from backend.app.services.audio_cache import audio_cache, SYSTEM_SERVICE_UNAVAILABLE_MR
-                    raw_wav, _ = audio_cache.get_wav_audio(SYSTEM_SERVICE_UNAVAILABLE_MR)
-                    if raw_wav:
-                        chunks = wav_to_telephony_chunks(raw_wav, encoding=carrier_encoding, sample_rate=carrier_sample_rate)
-                        if chunks:
-                            await stream_telephony_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
+            await _play_degraded_technical_recovery(current_call_lang)
 
     try:
         while True:
@@ -1576,8 +1666,8 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 if not speech_active and not bot_is_speaking:
                     ambient_noise_rms = 0.95 * ambient_noise_rms + 0.05 * min(rms, 600.0)
 
-                # Dynamic voice threshold: adapts to room/street noise (min 580, or 1.8x ambient)
-                effective_voice_threshold = max(580.0, ambient_noise_rms * 1.8)
+                # Dynamic voice threshold: adapts to room/street noise (min 620, or 1.9x ambient)
+                effective_voice_threshold = max(620.0, ambient_noise_rms * 1.9)
 
                 # --------------------------------------------------------------
                 # CASE 1: BOT IS CURRENTLY SPEAKING (Barge-in Protection)
@@ -1585,23 +1675,24 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 if bot_is_speaking:
                     playback_duration = time.time() - playback_started_at
                     # GRACE PERIOD: 1.2s grace period stops mobile speaker echo from interrupting bot!
-                    if playback_duration > 1.2:
-                        # Require high sustained human speech (RMS > 1050 or 2.5x ambient)
-                        barge_in_threshold = max(1050.0, ambient_noise_rms * 2.5)
+                    if playback_duration > _BARGE_IN_GRACE_SECONDS:
+                        # Require high sustained human speech (RMS > 1200 or 2.8x ambient)
+                        barge_in_threshold = max(1200.0, ambient_noise_rms * 2.8)
                         if rms > barge_in_threshold:
                             barge_in_consecutive_frames += 1
-                            # Must sustain loud speech for at least 7 consecutive frames (~280ms)
+                            # Must sustain loud speech for at least 7 consecutive frames
                             if barge_in_consecutive_frames >= 7:
                                 logger.info(
                                     f"[VoiceLinkWS] Genuine human barge-in confirmed: "
                                     f"RMS={rms:.1f} > {barge_in_threshold:.1f} ({barge_in_consecutive_frames} frames)."
                                 )
+                                was_interrupted = True
+                                playback_ended_at = 0.0
+                                barge_in_consecutive_frames = 0
                                 if active_chime_task and not active_chime_task.done():
                                     active_chime_task.cancel()
                                 if active_playback_task and not active_playback_task.done():
                                     active_playback_task.cancel()
-                                was_interrupted = True
-                                barge_in_consecutive_frames = 0
                                 try:
                                     await websocket.send_json({
                                         "event": "clear",
@@ -1619,17 +1710,22 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 # CASE 2: BOT IS NOT SPEAKING (Standard Caller Speech Intake)
                 # --------------------------------------------------------------
                 else:
-                    is_voice = rms > effective_voice_threshold
+                    # Suppress trailing speaker/line echo within 0.65s after normal playback completes
+                    in_echo_cooldown = (playback_ended_at > 0.0) and ((time.time() - playback_ended_at) < _POST_PLAYBACK_ECHO_COOLDOWN_SECONDS) and (not was_interrupted)
+                    intake_threshold = max(1100.0, ambient_noise_rms * 2.6) if (in_echo_cooldown and not speech_active) else effective_voice_threshold
+                    is_voice = rms > intake_threshold
 
                     if is_voice:
                         consecutive_voice_frames += 1
-                        # Require 3 consecutive voice frames (~120ms) to confirm genuine speech onset
-                        if consecutive_voice_frames >= 3:
+                        # Require 4 consecutive voice frames (~80-160ms) to confirm genuine speech onset
+                        if consecutive_voice_frames >= 4:
                             if not speech_active:
                                 speech_active = True
                                 utterance_start_time = time.time()
                                 silence_frames = 0
+                                voiced_pcm_bytes = 0
                             inbound_pcm16k_buffer.extend(pcm16k)
+                            voiced_pcm_bytes += len(pcm16k)
                             silence_frames = 0
                     else:
                         consecutive_voice_frames = 0
@@ -1651,18 +1747,23 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                                 silence_frames = 0
                                 consecutive_voice_frames = 0
 
-                                # Require at least ~0.4s of audio (12,800 bytes @ 16kHz 16-bit mono)
-                                # to reject transient ambient noise bursts
-                                if len(inbound_pcm16k_buffer) >= 12800:
-                                    utterance_pcm = bytes(inbound_pcm16k_buffer)
+                                # Require >= 160ms of ACTUAL voiced audio (5,120 bytes @ 16kHz 16-bit mono),
+                                # NOT counting trailing silence frames
+                                if voiced_pcm_bytes >= 5120 and len(inbound_pcm16k_buffer) >= 5120:
+                                    # Keep at most 200ms (6,400 bytes) trailing silence so STT isn't fed 700ms of dead air
+                                    silence_tail_bytes = max(0, len(inbound_pcm16k_buffer) - voiced_pcm_bytes)
+                                    keep_end = len(inbound_pcm16k_buffer) - max(0, silence_tail_bytes - 6400)
+                                    utterance_pcm = bytes(inbound_pcm16k_buffer[:keep_end])
                                     inbound_pcm16k_buffer.clear()
+                                    voiced_pcm_bytes = 0
                                     # Send instant acoustic thinking chime (<50ms) to kill dead silence anxiety
                                     active_chime_task = asyncio.create_task(_send_instant_thinking_chime())
                                     active_playback_task = asyncio.create_task(
-                                        _handle_complete_utterance(utterance_pcm, current_call_lang)
+                                        _handle_complete_utterance(utterance_pcm, current_call_lang, echo_suspect=in_echo_cooldown)
                                     )
                                 else:
                                     inbound_pcm16k_buffer.clear()
+                                    voiced_pcm_bytes = 0
 
             # ------------------------------------------------------------------
             # EVENT: CLEAR / DTMF / BARGE-IN
@@ -1676,6 +1777,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 inbound_pcm16k_buffer.clear()
                 speech_active = False
                 silence_frames = 0
+                voiced_pcm_bytes = 0
 
             # ------------------------------------------------------------------
             # EVENT: STOP (Call terminated by carrier)
@@ -1721,6 +1823,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
 
         cleanup_sid = session_context_id or call_id
         if cleanup_sid:
+            context_engine.clear_booking_draft(cleanup_sid)
             try:
                 conversation_manager.remove_session(cleanup_sid)
             except SessionStoreUnavailableError:

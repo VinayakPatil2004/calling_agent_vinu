@@ -26,6 +26,7 @@ export const NAV_ITEMS = [
   { label: "Calls & Queries", path: "/call-history", section: "Operations", icon: MessageSquare, permission: "calls:read" },
   { label: "Voice Logs", path: "/call-transcripts", section: "Operations", icon: Volume2, permission: "calls:read" },
   { label: "Complaints", path: "/complaints", section: "Operations", icon: CheckCircle2, permission: "complaints:read" },
+  { label: "Pass Bookings", path: "/ticket-pass", section: "Operations", icon: CreditCard, permission: "bookings:read" },
 
   // Intelligence & Transit
   { label: "Query Intelligence", path: "/query-intelligence", section: "Intelligence", icon: Bot, permission: "query_intelligence:read" },
@@ -42,7 +43,6 @@ export const NAV_ITEMS = [
 
   // Explicitly Unbacked / Not Integrated Modules from supplied template
   { label: "Digital Tickets", path: "/digital-tickets", section: "Unbacked Modules", icon: Ticket, statusTag: "NOT INTEGRATED" },
-  { label: "Call Passes", path: "/ticket-pass", section: "Unbacked Modules", icon: CreditCard, statusTag: "NOT INTEGRATED" },
   { label: "Follow-ups", path: "/follow-ups", section: "Unbacked Modules", icon: RefreshCw, statusTag: "NOT INTEGRATED" },
   { label: "Call Scripts", path: "/call-scripts", section: "Unbacked Modules", icon: FileText, statusTag: "NOT INTEGRATED" },
 ];
@@ -59,6 +59,7 @@ export const ROUTE_ALIASES = Object.freeze({
   "/schedules": "/timetable",
   "/users": "/users-roles",
   "/settings": "/system-settings",
+  "/pass-bookings": "/ticket-pass",
 });
 
 export function resolveCanonicalRoutePath(pathname) {

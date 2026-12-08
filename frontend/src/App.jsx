@@ -34,7 +34,7 @@ const UsersRolesContent = lazy(() => import("./pages/UsersRolesContent"));
 const AuditLogsPage = lazy(() => import("./pages/AuditLogsPage"));
 const SystemSettingsContent = lazy(() => import("./pages/SystemSettingsContent"));
 const DigitalTicketsContent = lazy(() => import("./pages/DigitalTicketsContent"));
-const CallPassesContent = lazy(() => import("./pages/CallPassesContent"));
+const PassBookingsPage = lazy(() => import("./pages/PassBookingsPage"));
 const FollowUpsContent = lazy(() => import("./pages/FollowUpsContent"));
 const CallScriptsContent = lazy(() => import("./pages/CallScriptsContent"));
 
@@ -503,7 +503,8 @@ function AdminShell() {
             <Route path="/system-settings" element={<RequirePermission permission={getRoutePermission("/system-settings")}><SystemSettingsContent /></RequirePermission>} />
             <Route path="/settings" element={<RequirePermission permission={getRoutePermission("/settings")}><SystemSettingsContent /></RequirePermission>} />
             <Route path="/digital-tickets" element={<RequirePermission permission={getRoutePermission("/digital-tickets")}><DigitalTicketsContent /></RequirePermission>} />
-            <Route path="/ticket-pass" element={<RequirePermission permission={getRoutePermission("/ticket-pass")}><CallPassesContent /></RequirePermission>} />
+            <Route path="/ticket-pass" element={<RequirePermission permission={getRoutePermission("/ticket-pass")}><PassBookingsPage /></RequirePermission>} />
+            <Route path="/pass-bookings" element={<Navigate to="/ticket-pass" replace />} />
             <Route path="/follow-ups" element={<RequirePermission permission={getRoutePermission("/follow-ups")}><FollowUpsContent /></RequirePermission>} />
             <Route path="/call-scripts" element={<RequirePermission permission={getRoutePermission("/call-scripts")}><CallScriptsContent /></RequirePermission>} />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />

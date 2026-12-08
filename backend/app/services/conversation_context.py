@@ -15,6 +15,7 @@ import re
 import os
 import time
 import json
+import unicodedata
 import uuid
 import logging
 import threading
@@ -22,7 +23,7 @@ from contextlib import contextmanager
 from collections.abc import MutableMapping
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional, Any, Tuple, Callable
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.core.config import settings
 
@@ -39,15 +40,18 @@ logger = logging.getLogger("citylinc.context")
 
 # Explicit conversation termination phrases
 TERMINATION_PATTERNS = [
-    r'\b(?:goodbye|bye|bye\s*bye|see\s*you|exit|quit|stop\s+conversation|end\s+call|hang\s*up|cut\s*the\s*call|call\s*cut)\b',
+    r'\b(?:goodbye|bye|bye\s*bye|see\s*you|exit|quit|stop\s+conversation|end\s+(?:the\s+)?call|hang\s*up|cut\s*the\s*call)\b',
+    r'^\s*call\s*cut\s*$',
     r'(?<![\u0900-\u097F])(?:बाय|बाय\s*बाय|अलविदा|टाटा|थोड्या\s*वेळाने\s*बोलू)(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:मला\s*(?:आता|सध्या)?\s*(?:मदत|काही)?\s*नको|आता\s*नको|काही\s*नको|काही\s*नाही|काही\s*मदत\s*नको)(?![\u0900-\u097F])',
+    r'(?<![\u0900-\u097F])(?:मला\s*(?:आता|सध्या|पुढे)?\s*बोलायच[ेयं]\s*नाही|आता\s*बोलायच[ेयं]\s*नाही|बोलणं\s*(?:झालं|बंद))(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:बस\s*आता\s*काही\s*नको|बस\s*एवढंच|एवढंच\s*हवं\s*होतं|एवढीच\s*माहिती|बस\s*इतना\s*ही)(?![\u0900-\u097F])',
-    r'(?<![\u0900-\u097F])(?:मुझे\s*(?:अब|और)?\s*मदद\s*नहीं\s*चाहिए|बस\s*(?:अब\s*)?बंद\s*(?:कर\s*देंगे|कर\s*दो|करो|कीजिए|करना\s*है))(?![\u0900-\u097F])',
+    r'(?<![\u0900-\u097F])(?:मुझे\s*(?:अब|और)?\s*मदद\s*नहीं\s*चाहिए|मुझे\s*(?:अब\s*)?बात\s*नहीं\s*करनी|अब\s*बात\s*नहीं\s*करनी|बस\s*(?:अब\s*)?बंद\s*(?:कर\s*देंगे|कर\s*दो|करो|कीजिए|करना\s*है))(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:बंद\s*कर\s*देंगे|बंद\s*कर\s*दो|बंद\s*करो|कॉल\s*काट\s*दो|कॉल\s*रख\s*दो)(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:कॉल\s*बंद\s*करा|कॉल\s*कट\s*करा|फोन\s*ठेवा|थांबवा|बस\s*बंद\s*करा)(?![\u0900-\u097F])',
     r'(?<![\u0900-\u097F])(?:ठेवू|ठेवू\s*का|ठेवतो|ठेवते|ठेवतो\s*मी|ठेवू\s*मी|फोन\s*ठेवू|फोन\s*ठेवतो|फोन\s*ठेवा|कॉल\s*ठेवू|कॉल\s*ठेवतो)(?![\u0900-\u097F])',
-    r'(?<![\u0900-\u097F])(?:(?:फोन|कॉल)\s*कट\s*(?:करा|करू|करतो|करना|कर\s*दो|करो|कीजिए|हो\s*गया|झाला)?|कट\s*(?:करा|कर\s*दो|करो|कीजिए))(?![\u0900-\u097F])',
+    r'(?<![\u0900-\u097F])(?:(?:फोन|कॉल)\s*कट\s*(?:करा|करू|करतो|करते|करना|कर\s*दो|करो|कीजिए)|कट\s*(?:करा|कर\s*दो|करो|कीजिए))(?![\u0900-\u097F])',
+    r'^\s*(?:फोन|कॉल)\s*कट\s*$',
     r'(?:^\s*(?:झाले|झालं|झाला)\s*[\.\!।]?\s*$|(?<![\u0900-\u097F])(?:काम\s*झाले|काम\s*झालं|झालं\s*माझं|काम\s*पूर्ण\s*झाले)(?![\u0900-\u097F]))',
     r'^\s*(?:हा\s*जी\s*बस|बस\s*आता|बस\s*दादा|बस\s*भाऊ|बस\s*सर)\s*[\.\!।]?\s*$',
     r'(?<![\u0900-\u097F])(?:नाही\s*(?:धन्यवाद|थँक्यू|काही\s*नको))(?![\u0900-\u097F])',
@@ -60,6 +64,31 @@ POLITE_THANKS_PATTERNS = [
     r'\b(?:thank\s*you|thanks|thankyou|thx)\b',
     r'(?<![\u0900-\u097F])(?:धन्यवाद|आभार|थँक्यू|थॅंक\s*यु|थैंक\s*यू|थैंक्यू|थँक\s*यू|शुक्रिया|मेहरबानी)(?![\u0900-\u097F])'
 ]
+
+
+class BookingDraftState(BaseModel):
+    """Serializable per-session pass booking draft persisted inside SessionTransitContext."""
+
+    state: str = "IDLE"
+    pass_category: Optional[str] = None
+    center_id: Optional[str] = None
+    center_code: Optional[str] = None
+    center_name: Optional[str] = None
+    slot_date: Optional[str] = None
+    slot_id: Optional[str] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    offered_slots: List[Dict[str, Any]] = Field(default_factory=list)
+    alternative_offer: Optional[Dict[str, Any]] = None
+    applicant_name: Optional[str] = None
+    attempt_id: Optional[str] = None
+    hold_booking_id: Optional[str] = None
+    confirmed_booking_id: Optional[str] = None
+    confirmed_booking_ref: Optional[str] = None
+    last_error_code: Optional[str] = None
+    updated_at: float = Field(default_factory=time.time)
+
+    model_config = ConfigDict(extra="ignore")
 
 
 class SessionTransitContext(BaseModel):
@@ -98,7 +127,7 @@ class SessionTransitContext(BaseModel):
     pending_clarification: Optional[str] = None
     pending_complaint_bus: bool = False
     last_response_text: Optional[str] = None
-    recent_turns: List[Dict[str, str]] = Field(default_factory=list)
+    recent_turns: List[Dict[str, Any]] = Field(default_factory=list)
     is_terminated: bool = False
     turn_count: int = 0
     created_at: float = Field(default_factory=time.time)
@@ -107,6 +136,8 @@ class SessionTransitContext(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     active_policy_category: Optional[str] = None
     active_domain_entities: List[str] = Field(default_factory=list)
+    consecutive_ack_count: int = 0
+    booking_draft: Optional[BookingDraftState] = None
 
     def inherit_from(self, source: "SessionTransitContext", preserve_journey: bool = True) -> "SessionTransitContext":
         """
@@ -146,7 +177,14 @@ class SessionTransitContext(BaseModel):
         self.last_intent = source.last_intent
         self.last_relevant_intent = source.last_relevant_intent
         self.pending_complaint_bus = source.pending_complaint_bus
-        self.recent_turns = list(source.recent_turns)
+        self.recent_turns = [
+            dict(t)
+            for t in source.recent_turns
+            if isinstance(t, dict)
+            and t.get("response_source") != "pending_llm"
+            and not t.get("is_placeholder")
+            and str(t.get("response_text") or "").strip()
+        ]
         self.active_policy_category = source.active_policy_category
         self.active_domain_entities = list(source.active_domain_entities)
         if source.caller_phone and not self.caller_phone:
@@ -317,21 +355,52 @@ class RedisConnectionManager:
 class RedisStateMapping(MutableMapping):
     """
     Thread-safe, process-isolated dictionary-like mapping with transparent Redis synchronization.
-    Supports local in-memory fallback when Redis is absent or offline.
+    Supports local in-memory fallback when Redis is absent or offline, unless operating inside
+    an active configured-Redis SessionDistributedLock where commits must remain fail-closed.
     """
+    _LUA_COMMIT_WITH_LOCK = """
+    if redis.call('get', KEYS[1]) == ARGV[1] then
+        redis.call('setex', KEYS[2], tonumber(ARGV[2]), ARGV[3])
+        return 1
+    else
+        return 0
+    end
+    """
+    _LUA_DELETE_WITH_LOCK = """
+    if redis.call('get', KEYS[1]) == ARGV[1] then
+        redis.call('del', KEYS[2])
+        return 1
+    else
+        return 0
+    end
+    """
+
     def __init__(
         self,
         prefix: str,
         ttl_seconds: int = 1800,
         model_cls: type = SessionTransitContext,
-        conn_manager: Optional[RedisConnectionManager] = None
+        conn_manager: Optional[RedisConnectionManager] = None,
+        enforce_active_lock: bool = True,
     ):
         self.prefix = prefix
         self.ttl = int(ttl_seconds)
         self.model_cls = model_cls
         self.conn_manager = conn_manager
+        self.enforce_active_lock = enforce_active_lock
         self._local: Dict[str, Any] = {}
         self._lock = threading.RLock()
+
+    def _get_active_configured_lock(self, key: str) -> Optional["SessionDistributedLock"]:
+        """Returns the current thread's active configured-Redis lock if enforcing fail-closed writes."""
+        if not self.enforce_active_lock:
+            return None
+        active_lock = _get_active_session_lock(self.conn_manager, key)
+        if active_lock is not None:
+            active_lock.ensure_ownership()
+            if active_lock._is_redis_configured():
+                return active_lock
+        return None
 
     def _redis_key(self, key: str) -> str:
         return f"{self.prefix}{key}"
@@ -424,6 +493,49 @@ class RedisStateMapping(MutableMapping):
         with self._lock:
             if isinstance(value, dict):
                 value = self.model_cls(**value)
+
+            active_lock = self._get_active_configured_lock(key)
+            if active_lock is not None:
+                r = active_lock._acquired_client
+                if r is None:
+                    active_lock._mark_ownership_lost("missing_acquired_redis_client")
+                    raise SessionLockAcquisitionError(
+                        f"Cannot commit session '{key}': retained Redis lock client unavailable."
+                    )
+                if hasattr(value, "metadata"):
+                    value.metadata["is_degraded"] = False
+                    value.metadata["storage_mode"] = "cluster_replicated"
+                    value.metadata.pop("degraded_reason", None)
+                payload = value.model_dump_json() if hasattr(value, "model_dump_json") else json.dumps(value)
+                try:
+                    committed = r.eval(
+                        self._LUA_COMMIT_WITH_LOCK,
+                        2,
+                        active_lock.lock_key,
+                        self._redis_key(key),
+                        active_lock.token,
+                        str(self.ttl),
+                        payload,
+                    )
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    active_lock._mark_ownership_lost(f"commit_error:{type(ex).__name__}")
+                    raise SessionLockAcquisitionError(
+                        f"Fail-closed session commit error for '{key}': {type(ex).__name__}"
+                    ) from ex
+
+                if not committed:
+                    active_lock._mark_ownership_lost("commit_owner_mismatch_or_expired")
+                    raise SessionLockAcquisitionError(
+                        f"Fail-closed session commit aborted for '{key}': Redis lock ownership lost."
+                    )
+
+                self._local[key] = value
+                if self.conn_manager:
+                    self.conn_manager.record_success()
+                return
+
             self._local[key] = value
 
             r = self._get_redis()
@@ -454,6 +566,41 @@ class RedisStateMapping(MutableMapping):
 
     def __delitem__(self, key: str) -> None:
         with self._lock:
+            active_lock = self._get_active_configured_lock(key)
+            if active_lock is not None:
+                r = active_lock._acquired_client
+                if r is None:
+                    active_lock._mark_ownership_lost("missing_acquired_redis_client")
+                    raise SessionLockAcquisitionError(
+                        f"Cannot delete session '{key}': retained Redis lock client unavailable."
+                    )
+                try:
+                    deleted = r.eval(
+                        self._LUA_DELETE_WITH_LOCK,
+                        2,
+                        active_lock.lock_key,
+                        self._redis_key(key),
+                        active_lock.token,
+                    )
+                except Exception as ex:
+                    if self.conn_manager:
+                        self.conn_manager.record_failure(ex)
+                    active_lock._mark_ownership_lost(f"delete_error:{type(ex).__name__}")
+                    raise SessionLockAcquisitionError(
+                        f"Fail-closed session delete error for '{key}': {type(ex).__name__}"
+                    ) from ex
+
+                if not deleted:
+                    active_lock._mark_ownership_lost("delete_owner_mismatch_or_expired")
+                    raise SessionLockAcquisitionError(
+                        f"Fail-closed session delete aborted for '{key}': Redis lock ownership lost."
+                    )
+
+                self._local.pop(key, None)
+                if self.conn_manager:
+                    self.conn_manager.record_success()
+                return
+
             self._local.pop(key, None)
             r = self._get_redis()
             if r is not None:
@@ -561,12 +708,70 @@ class RedisStateMapping(MutableMapping):
             self._local.clear()
 
 
+class SessionLockAcquisitionError(RuntimeError):
+    """Raised fail-closed when a session lock cannot be acquired or safely retained."""
+
+
+_ACTIVE_LOCKS_TLS = threading.local()
+
+
+def _get_tls_lock_stack() -> List[Tuple[int, str, "SessionDistributedLock"]]:
+    stack = getattr(_ACTIVE_LOCKS_TLS, "stack", None)
+    if stack is None:
+        stack = []
+        _ACTIVE_LOCKS_TLS.stack = stack
+    return stack
+
+
+def _register_active_session_lock(lock: "SessionDistributedLock") -> None:
+    mgr_key = id(lock.conn_manager) if lock.conn_manager is not None else id(lock._thread_lock)
+    _get_tls_lock_stack().append((mgr_key, lock.session_id, lock))
+
+
+def _unregister_active_session_lock(lock: "SessionDistributedLock") -> None:
+    stack = _get_tls_lock_stack()
+    for idx in range(len(stack) - 1, -1, -1):
+        if stack[idx][2] is lock:
+            stack.pop(idx)
+            break
+
+
+def _get_active_session_lock(
+    conn_manager: Optional[RedisConnectionManager],
+    session_id: str,
+) -> Optional["SessionDistributedLock"]:
+    stack = _get_tls_lock_stack()
+    mgr_id = id(conn_manager) if conn_manager is not None else None
+    for entry_mgr_id, entry_sid, lock in reversed(stack):
+        if entry_sid != session_id:
+            continue
+        if mgr_id is None or entry_mgr_id == mgr_id:
+            return lock
+    return None
+
+
 class SessionDistributedLock:
     """
-    Distributed mutual exclusion lock for session state mutations.
-    Uses Redis atomic SET NX PX with owner token and Lua CAS release;
-    falls back to threading.RLock in standalone or degraded mode.
+    Fail-closed distributed mutual exclusion lock for session state mutations.
+    Acquires local RLock first, requires Redis atomic SET NX PX when Redis is
+    configured, renews lease atomically with owner token verification, and
+    releases with owner-checked Lua CAS via the retained acquisition client.
     """
+    _LUA_RENEW = """
+    if redis.call('get', KEYS[1]) == ARGV[1] then
+        return redis.call('pexpire', KEYS[1], ARGV[2])
+    else
+        return 0
+    end
+    """
+    _LUA_RELEASE = """
+    if redis.call('get', KEYS[1]) == ARGV[1] then
+        return redis.call('del', KEYS[1])
+    else
+        return 0
+    end
+    """
+
     def __init__(
         self,
         session_id: str,
@@ -578,63 +783,215 @@ class SessionDistributedLock:
         self.session_id = session_id
         self.conn_manager = conn_manager
         self._thread_lock = thread_lock
-        self.timeout = timeout
-        self.lock_ttl_ms = lock_ttl_ms
+        self.timeout = float(timeout)
+        self.lock_ttl_ms = max(20, int(lock_ttl_ms))
         self.lock_key = f"citylinc:lock:session:{session_id}"
         self.token = f"worker_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         self.acquired_redis = False
         self.acquired_thread = False
+        self._acquired_client: Optional[Any] = None
+        self._ownership_lost = False
+        self._ownership_reason: Optional[str] = None
+        self._state_lock = threading.Lock()
+        self._renew_stop_event: Optional[threading.Event] = None
+        self._renew_thread: Optional[threading.Thread] = None
+
+    def _is_redis_configured(self) -> bool:
+        return bool(
+            self.conn_manager
+            and (
+                getattr(self.conn_manager, "is_configured", False)
+                or bool(getattr(self.conn_manager, "redis_url", ""))
+            )
+        )
+
+    @property
+    def ownership_lost(self) -> bool:
+        with self._state_lock:
+            return self._ownership_lost
+
+    def has_valid_ownership(self) -> bool:
+        if not self.acquired_thread:
+            return False
+        with self._state_lock:
+            if self._ownership_lost:
+                return False
+        return True
+
+    def _mark_ownership_lost(self, reason: str) -> None:
+        with self._state_lock:
+            self._ownership_lost = True
+            self._ownership_reason = reason
+
+    def ensure_ownership(self, verify_redis: bool = False) -> None:
+        if not self.has_valid_ownership():
+            reason = self._ownership_reason or "lock_not_held"
+            raise SessionLockAcquisitionError(
+                f"Lost session lock ownership for '{self.session_id}' ({reason})."
+            )
+        if verify_redis and self._is_redis_configured():
+            r = self._acquired_client
+            if r is None:
+                self._mark_ownership_lost("missing_acquired_redis_client")
+                raise SessionLockAcquisitionError(
+                    f"Lost session lock ownership for '{self.session_id}' (missing_acquired_redis_client)."
+                )
+            try:
+                current = r.get(self.lock_key)
+                if isinstance(current, bytes):
+                    current = current.decode("utf-8", errors="replace")
+            except Exception as ex:
+                if self.conn_manager:
+                    self.conn_manager.record_failure(ex)
+                self._mark_ownership_lost(f"verify_error:{type(ex).__name__}")
+                raise SessionLockAcquisitionError(
+                    f"Failed verifying Redis lock ownership for '{self.session_id}': {type(ex).__name__}"
+                ) from ex
+            if current != self.token:
+                self._mark_ownership_lost("owner_token_mismatch_or_expired")
+                raise SessionLockAcquisitionError(
+                    f"Lost session lock ownership for '{self.session_id}' (owner_token_mismatch_or_expired)."
+                )
+
+    def _renew_loop(self, stop_event: threading.Event, client: Any, renew_interval: float) -> None:
+        while not stop_event.wait(timeout=renew_interval):
+            try:
+                renewed = client.eval(
+                    self._LUA_RENEW,
+                    1,
+                    self.lock_key,
+                    self.token,
+                    str(self.lock_ttl_ms),
+                )
+                if not renewed:
+                    self._mark_ownership_lost("owner_token_mismatch_or_expired")
+                    logger.error(
+                        f"[SessionDistributedLock] Lost Redis lock ownership during renewal for session {self.session_id}."
+                    )
+                    break
+                if self.conn_manager:
+                    self.conn_manager.record_success()
+            except Exception as ex:
+                if self.conn_manager:
+                    self.conn_manager.record_failure(ex)
+                self._mark_ownership_lost(f"renewal_error:{type(ex).__name__}")
+                logger.error(
+                    f"[SessionDistributedLock] Redis lock lease renewal failed for session {self.session_id}: {ex}"
+                )
+                break
+
+    def _start_lease_renewer(self) -> None:
+        if not self.acquired_redis or self._acquired_client is None:
+            return
+        ttl_sec = self.lock_ttl_ms / 1000.0
+        renew_interval = max(0.005, min(ttl_sec / 3.0, 2.0))
+        stop_event = threading.Event()
+        thread = threading.Thread(
+            target=self._renew_loop,
+            args=(stop_event, self._acquired_client, renew_interval),
+            name=f"session-lock-renew-{self.session_id[:16]}",
+            daemon=True,
+        )
+        self._renew_stop_event = stop_event
+        self._renew_thread = thread
+        thread.start()
+
+    def _stop_lease_renewer(self) -> None:
+        stop_event = self._renew_stop_event
+        thread = self._renew_thread
+        if stop_event is not None:
+            stop_event.set()
+        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=1.0)
+        self._renew_stop_event = None
+        self._renew_thread = None
+
+    def _release_redis_lock(self) -> None:
+        r = self._acquired_client or (self.conn_manager.get_client() if self.conn_manager else None)
+        if r is not None:
+            try:
+                r.eval(self._LUA_RELEASE, 1, self.lock_key, self.token)
+                if self.conn_manager:
+                    self.conn_manager.record_success()
+            except Exception as ex:
+                if self.conn_manager:
+                    self.conn_manager.record_failure(ex)
+                logger.debug(f"[SessionDistributedLock] Redis lock release error: {ex}")
+        self.acquired_redis = False
+        self._acquired_client = None
 
     def __enter__(self):
-        # 1. Acquire thread lock for intra-process concurrency safety
-        self.acquired_thread = self._thread_lock.acquire(timeout=self.timeout)
+        deadline = time.monotonic() + max(0.0, self.timeout)
 
-        # 2. Acquire Redis distributed lock for multi-worker safety
-        r = self.conn_manager.get_client() if self.conn_manager else None
-        if r is not None:
-            start_t = time.time()
-            while time.time() - start_t < self.timeout:
-                try:
-                    res = r.set(self.lock_key, self.token, nx=True, px=self.lock_ttl_ms)
+        # 1. Acquire local thread lock first against single monotonic deadline
+        if self.timeout <= 0:
+            self.acquired_thread = self._thread_lock.acquire(blocking=False)
+        else:
+            remaining = deadline - time.monotonic()
+            self.acquired_thread = self._thread_lock.acquire(timeout=remaining) if remaining > 0 else False
+
+        if not self.acquired_thread:
+            raise SessionLockAcquisitionError(
+                f"Timed out acquiring local thread lock for session '{self.session_id}'."
+            )
+
+        # 2. When Redis is configured, distributed acquisition is mandatory (fail closed)
+        try:
+            if self._is_redis_configured():
+                while True:
+                    r = self.conn_manager.get_client()
+                    if r is None:
+                        raise SessionLockAcquisitionError(
+                            f"Redis distributed lock unavailable for session '{self.session_id}'."
+                        )
+                    try:
+                        res = r.set(self.lock_key, self.token, nx=True, px=self.lock_ttl_ms)
+                    except Exception as ex:
+                        self.conn_manager.record_failure(ex)
+                        raise SessionLockAcquisitionError(
+                            f"Redis lock acquire error for session '{self.session_id}': {type(ex).__name__}"
+                        ) from ex
+
                     if res:
                         self.acquired_redis = True
-                        if self.conn_manager:
-                            self.conn_manager.record_success()
+                        self._acquired_client = r
+                        with self._state_lock:
+                            self._ownership_lost = False
+                            self._ownership_reason = None
+                        self.conn_manager.record_success()
+                        self._start_lease_renewer()
                         break
-                except Exception as ex:
-                    if self.conn_manager:
-                        self.conn_manager.record_failure(ex)
-                    logger.debug(f"[SessionDistributedLock] Redis lock acquire error: {ex}")
-                    break
-                time.sleep(0.01)
-            if not self.acquired_redis and r is not None:
-                logger.warning(f"[SessionDistributedLock] Contention timeout for session {self.session_id}")
-        return self
+
+                    now_mono = time.monotonic()
+                    if now_mono >= deadline:
+                        logger.warning(f"[SessionDistributedLock] Contention timeout for session {self.session_id}")
+                        raise SessionLockAcquisitionError(
+                            f"Timed out acquiring Redis distributed lock for session '{self.session_id}'."
+                        )
+                    time.sleep(min(0.01, max(0.001, deadline - now_mono)))
+
+            _register_active_session_lock(self)
+            return self
+        except BaseException:
+            _unregister_active_session_lock(self)
+            self._stop_lease_renewer()
+            if self.acquired_redis:
+                self._release_redis_lock()
+            if self.acquired_thread:
+                self._thread_lock.release()
+                self.acquired_thread = False
+            raise
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if self.acquired_redis:
-            r = self.conn_manager.get_client() if self.conn_manager else None
-            if r is not None:
-                LUA_RELEASE = """
-                if redis.call('get', KEYS[1]) == ARGV[1] then
-                    return redis.call('del', KEYS[1])
-                else
-                    return 0
-                end
-                """
-                try:
-                    r.eval(LUA_RELEASE, 1, self.lock_key, self.token)
-                    if self.conn_manager:
-                        self.conn_manager.record_success()
-                except Exception as ex:
-                    if self.conn_manager:
-                        self.conn_manager.record_failure(ex)
-                    logger.debug(f"[SessionDistributedLock] Redis lock release error: {ex}")
-            self.acquired_redis = False
-
-        if self.acquired_thread:
-            self._thread_lock.release()
-            self.acquired_thread = False
+        try:
+            self._stop_lease_renewer()
+            if self.acquired_redis:
+                self._release_redis_lock()
+        finally:
+            _unregister_active_session_lock(self)
+            if self.acquired_thread:
+                self._thread_lock.release()
+                self.acquired_thread = False
 
 
 class ContextEngine:
@@ -650,15 +1007,18 @@ class ContextEngine:
             prefix="citylinc:session:",
             ttl_seconds=int(settings.SESSION_TTL_SECONDS) if hasattr(settings, "SESSION_TTL_SECONDS") else 1800,
             model_cls=SessionTransitContext,
-            conn_manager=self.conn_manager
+            conn_manager=self.conn_manager,
+            enforce_active_lock=True,
         )
         self.caller_memory = RedisStateMapping(
             prefix="citylinc:caller:",
             ttl_seconds=1800,
             model_cls=SessionTransitContext,
-            conn_manager=self.conn_manager
+            conn_manager=self.conn_manager,
+            enforce_active_lock=False,
         )
         self.semantic_corrections: Dict[str, Dict[str, Any]] = {}
+        self.booking_service: Optional[Any] = None
         self.reload_semantic_corrections()
 
     @property
@@ -691,8 +1051,13 @@ class ContextEngine:
         self.redis_url = redis_url
         return self.conn_manager.connect(redis_url)
 
-    def session_lock(self, session_id: str, timeout: float = 5.0) -> SessionDistributedLock:
-        """Context manager providing distributed lock for session mutations."""
+    def session_lock(
+        self,
+        session_id: str,
+        timeout: float = 5.0,
+        lock_ttl_ms: int = 5000,
+    ) -> SessionDistributedLock:
+        """Context manager providing fail-closed distributed lock for session mutations."""
         with self._global_thread_lock:
             if session_id not in self._thread_locks:
                 self._thread_locks[session_id] = threading.RLock()
@@ -702,8 +1067,15 @@ class ContextEngine:
             session_id=session_id,
             conn_manager=self.conn_manager,
             thread_lock=t_lock,
-            timeout=timeout
+            timeout=timeout,
+            lock_ttl_ms=lock_ttl_ms,
         )
+
+    def _assert_active_lock_ownership(self, session_id: str) -> None:
+        """Prevents persistence if the active thread's lock lease failed renewal or lost ownership."""
+        active_lock = _get_active_session_lock(self.conn_manager, session_id)
+        if active_lock is not None:
+            active_lock.ensure_ownership()
 
     def is_session_cluster_replicated(self, session_id: str) -> bool:
         """Returns True if the session state is safely replicated across the Redis cluster."""
@@ -728,6 +1100,7 @@ class ContextEngine:
         """Persists session context to Redis and local store."""
         if not ctx or not ctx.session_id:
             return
+        self._assert_active_lock_ownership(ctx.session_id)
         ctx.last_active = time.time()
         ctx.version += 1
         self.sessions[ctx.session_id] = ctx
@@ -748,6 +1121,7 @@ class ContextEngine:
 
     def get_or_create_context(self, session_id: str, language: str = "mr-IN", caller_phone: Optional[str] = None) -> SessionTransitContext:
         """Retrieves or creates context state for a session."""
+        self._assert_active_lock_ownership(session_id)
         norm_lang = "mr-IN"
         if language:
             if language.startswith("mr"):
@@ -768,6 +1142,7 @@ class ContextEngine:
         ctx.last_active = time.time()
         if not ctx.language_locked:
             ctx.language = norm_lang
+        self._assert_active_lock_ownership(session_id)
         self.sessions[session_id] = ctx
         return ctx
 
@@ -775,13 +1150,34 @@ class ContextEngine:
         """Retrieves active session context without creating one if it does not exist."""
         return self.sessions.get(session_id)
 
+    def clear_booking_draft(self, session_id: str) -> None:
+        """Clears any incomplete pass booking draft safely under session lock."""
+        try:
+            with self.session_lock(session_id):
+                ctx = self.get_context(session_id)
+                if ctx is not None and (
+                    getattr(ctx, "booking_draft", None) is not None
+                    or (isinstance(ctx.metadata, dict) and "pending_booking_commit" in ctx.metadata)
+                ):
+                    from backend.app.services.voice_bookings import clear_incomplete_booking_state
+                    from backend.app.services.pass_booking_service import pass_booking_service
+                    clear_incomplete_booking_state(
+                        ctx,
+                        booking_service=self.booking_service or pass_booking_service,
+                    )
+                    self.save_context(ctx)
+        except Exception as err:
+            logger.debug(f"[ContextEngine] Skipped booking draft cleanup for {session_id}: {err}")
+
     def clear_context(self, session_id: str):
         """Cleans up session context upon connection close."""
+        self._assert_active_lock_ownership(session_id)
         if session_id in self.sessions:
             del self.sessions[session_id]
 
     def clear_journey_context(self, session_id: str):
         """Resets active journey origin/destination/route from session context upon user rejection."""
+        self._assert_active_lock_ownership(session_id)
         ctx = self.get_context(session_id)
         if ctx:
             ctx.origin = None
@@ -972,9 +1368,55 @@ class ContextEngine:
             "ignore_playback": ignore_playback
         }
 
+    @staticmethod
+    def _normalize_termination_text(text: str) -> str:
+        clean = unicodedata.normalize("NFC", str(text or "")).lower()
+        clean = re.sub(r"[\u0964\u0965\u2026.,!?;:\"'“”‘’`()]+", " ", clean)
+        return re.sub(r"\s+", " ", clean).strip()
+
+    @staticmethod
+    def _is_historical_call_reference(norm: str) -> bool:
+        """Detects historical/past-tense descriptions of a prior disconnected call."""
+        if not norm:
+            return False
+        explicit_current_exit = [
+            r'\b(?:goodbye|bye|bye\s*bye|end\s+(?:the\s+)?call|hang\s*up|cut\s*the\s*call)\b',
+            r'(?<![\u0900-\u097F])(?:आता\s*(?:कॉल|फोन)?\s*(?:बंद|कट)\s*करा|कॉल\s*बंद\s*करा|कॉल\s*कट\s*करा|फोन\s*ठेवा|मला\s*(?:आता|सध्या|पुढे)?\s*बोलायच[ेयं]\s*नाही|कॉल\s*काट\s*दो|बंद\s*कर\s*(?:दो|देंगे|करो)|अलविदा)(?![\u0900-\u097F])',
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in explicit_current_exit):
+            return False
+
+        historical_markers = [
+            r'(?:मागच्या|अगोदरच्या|आधीच्या|पूर्वीच्या|गेल्या|मागील|पिछले|पिछली|पहले|अगोदर|पूर्वी)',
+            r'(?:मिनिटांनी|मिनिटाच्या|मिनिटामुळे|मिनिटांमुळे|मिनिटानंतर|मिनिटात|minute|minutes\s*ago)',
+            r'\b(?:previous|earlier|last\s+call|before)\b',
+        ]
+        past_tense_cues = [
+            r'(?:कट\s*(?:झाला|झाली|झाले|होऊन\s*गेला|हो\s*गया|हो\s*गई|गया|गई)|बंद\s*(?:झाला|हो\s*गया)|तुटला)',
+            r'(?:घेतली\s*होती|केली\s*होती|झाला\s*होता|झाले\s*होते|गया\s*था|गई\s*थी|होता|होती|होते)',
+            r'\b(?:got\s+cut|was\s+cut|disconnected|dropped|had\s+paid|paid\s+earlier)\b',
+        ]
+        return any(re.search(pat, norm, re.IGNORECASE) for pat in historical_markers) or any(
+            re.search(pat, norm, re.IGNORECASE) for pat in past_tense_cues
+        )
+
+    @staticmethod
+    def _is_ambiguous_termination_utterance(norm: str) -> bool:
+        """Detects ambiguous call-stop/cut phrasing requiring caller confirmation before hanging up."""
+        if not norm:
+            return False
+        ambiguous_patterns = [
+            r'(?:कॉल|फोन)\s*(?:कट\s*(?:होतोय|होत\s*आहे|होईल\s*का|झाला\s*का)|बंद\s*(?:करू\s*का|झाला\s*का|होईल\s*का)|ठेवायचा\s*का)',
+            r'(?:कॉल|फोन)\s*(?:बंद|कट)\s*(?:करायचा\s*का|करना\s*है\s*क्या|काट\s*दूँ\s*क्या)',
+            r'\b(?:should\s+(?:i|we)\s+(?:end|cut)\s+(?:the\s+)?call|continue\s+or\s+end|call\s+(?:is\s+)?cutting)\b',
+        ]
+        return any(re.search(pat, norm, re.IGNORECASE) for pat in ambiguous_patterns)
+
     def check_termination(self, text: str) -> bool:
-        """Checks if user explicitly requested to end the conversation."""
-        norm = re.sub(r'[\u0964\u0965\.,!\?]+', ' ', text).lower().strip()
+        """Checks if user explicitly requested to end the current conversation."""
+        norm = self._normalize_termination_text(text)
+        if self._is_historical_call_reference(norm):
+            return False
         return any(re.search(pat, norm, re.IGNORECASE) for pat in TERMINATION_PATTERNS)
 
     def check_polite_thanks(self, text: str) -> bool:
@@ -1001,6 +1443,11 @@ class ContextEngine:
         norm = text.lower().strip()
         if not norm or len(norm) < 2:
             return False
+
+        # Active booking draft or explicit booking request is always transit-relevant
+        from backend.app.services.voice_bookings import is_booking_turn
+        if is_booking_turn(text, ctx=ctx):
+            return True
 
         # If user explicitly asked about a transit pass
         if self.is_genuine_bus_pass_query(text):
@@ -1148,6 +1595,34 @@ class ContextEngine:
 
         return False
 
+    @staticmethod
+    def _detect_language_switch_intent(norm: str) -> Optional[str]:
+        if any(re.search(p, norm, re.IGNORECASE) for p in [
+            r'हिंदी\s*(?:त|मध्ये|में)?\s*(?:बोल|बोला|बोलो|बात|सांगा|करायची|करो)',
+            r'hindi\s*(?:me|mein|speak|talk)',
+            r'can\s+you\s+speak\s+hindi',
+            r'speak\s+(?:in\s+)?hindi'
+        ]):
+            return "language_switch_hi"
+        has_transit_stop_ctx = any(w in norm for w in [
+            "थांब्या", "थांबा", "स्टॉप", "जायचं", "जायचे", "जाना", "बस", "गाडी", "रूट", "मार्ग",
+            "तिकीट", "भाडे", "english school", "stop", "station", "route", "bus", "ticket", "fare"
+        ])
+        if not has_transit_stop_ctx and any(re.search(p, norm, re.IGNORECASE) for p in [
+            r'(?:इंग्लिश|इंग्रजी)\s*(?:मध्ये|त)\s*(?:बोल|बोला|बोलू|सांगा|दे|द्या|सांग)',
+            r'(?:talk|speak|reply|give|tell)\s+(?:in\s+)?english',
+            r'can\s+you\s+speak\s+english'
+        ]):
+            return "language_switch_en"
+        if any(re.search(p, norm, re.IGNORECASE) for p in [
+            r'मराठी\s*(?:मध्ये|त|में)?\s*(?:बोल|बोला|सांगा)',
+            r'marathi\s*(?:me|mein|speak|talk)',
+            r'can\s+you\s+speak\s+marathi',
+            r'speak\s+(?:in\s+)?marathi'
+        ]):
+            return "language_switch_mr"
+        return None
+
     def detect_intent(self, text: str, ctx: SessionTransitContext) -> str:
         """
         Classifies incoming user intent into:
@@ -1224,10 +1699,44 @@ class ContextEngine:
                 # English
                 if t_choice in {"इंग्रजी", "इंग्लिश", "english", "३", "3", "तीन", "तीन नंबर", "इंग्रजीत", "इंग्लिशमध्ये", "in english"} or re.search(r'^(?:इंग्रजी|इंग्लिश|english)\s*(?:मध्ये|त|बोला|please)?$', t_choice):
                     return "language_choice_en"
+                # Misrecognized / phonetic language attempts while awaiting explicit selection (e.g. 'महाराज.' for 'मराठी')
+                misrecognized_lang_tokens = {
+                    "महाराज", "मराठा", "माराठी", "मरठी", "मरती", "मराठे",
+                    "हिंडी", "इंडी", "इंग्लीश", "इंगलिश", "maharaj", "maratha", "marati", "hinde", "inglish",
+                }
+                if t_choice in misrecognized_lang_tokens:
+                    return "language_selection_retry"
 
         # 1. Termination
         if self.check_termination(norm):
             return "termination"
+
+        # 1B. Repeat & Explicit Language Switch (preserve active booking draft across repeats/language lock notices)
+        repeat_patterns = [
+            r'(?:परत|पुन्हा|एकदा\s*पुन्हा|आणखी\s*एकदा)\s*(?:सांगा|बोला|सांग|बोल)',
+            r'(?:ऐकू|आवाज)\s*(?:आला\s*नाही|गेला|कटला|येत\s*नाही|आली\s*नाही)',
+            r'\b(?:repeat|say\s*again|pardon|come\s*again)\b',
+            r'(?:फिर\s*से|दोबारा|एक\s*बार\s*और)\s*(?:बोलो|बताओ|कहिए|बोलिए)',
+            r'\b(?:आवाज\s*कट\s*गया|सुनाई\s*नहीं\s*दिया|आवाज\s*नहीं\s*आई)\b'
+        ]
+        if any(re.search(pat, norm, re.IGNORECASE) for pat in repeat_patterns):
+            return "repeat"
+
+        # 1B-2. Language Switch Intent (checked before booking so language-lock guard holds mid-booking)
+        lang_switch = self._detect_language_switch_intent(norm)
+        if lang_switch is not None:
+            return lang_switch
+
+        # 1B-3. Ambiguous call-ending / audio-cut phrasing (ask continue vs end instead of hanging up)
+        if not self._is_historical_call_reference(norm) and self._is_ambiguous_termination_utterance(norm):
+            return "termination_clarification"
+
+        # 1C. Deterministic Bus Pass Appointment Booking State Machine
+        # Prioritized BEFORE static pass FAQs, acknowledgment/negation, and location parsing
+        # so multi-turn booking answers ('हो', 'नाही', 'नाशिक रोड', applicant names) never collide.
+        from backend.app.services.voice_bookings import has_active_booking_draft, is_booking_request
+        if has_active_booking_draft(ctx) or is_booking_request(norm, ctx=ctx):
+            return "pass_booking"
 
         # 2. Polite thanks
         if self.check_polite_thanks(norm):
@@ -1263,17 +1772,6 @@ class ContextEngine:
         neg_words = {"नाही", "नको", "नाहीच", "no", "nope", "nahi", "nahin"}
         if clean_ack_no_voc and all(w in neg_words for w in clean_ack_no_voc.split()):
             return "negation"
-
-        # 2A. Repeat / Audio Clarification
-        repeat_patterns = [
-            r'(?:परत|पुन्हा|एकदा\s*पुन्हा|आणखी\s*एकदा)\s*(?:सांगा|बोला|सांग|बोल)',
-            r'(?:ऐकू|आवाज)\s*(?:आला\s*नाही|गेला|कटला|येत\s*नाही|आली\s*नाही)',
-            r'\b(?:repeat|say\s*again|pardon|come\s*again)\b',
-            r'(?:फिर\s*से|दोबारा|एक\s*बार\s*और)\s*(?:बोलो|बताओ|कहिए|बोलिए)',
-            r'\b(?:आवाज\s*कट\s*गया|सुनाई\s*नहीं\s*दिया|आवाज\s*नहीं\s*आई)\b'
-        ]
-        if any(re.search(pat, norm, re.IGNORECASE) for pat in repeat_patterns):
-            return "repeat"
 
         # 2A-3. Conversation Memory Recall / Query Previous Discussion
         recall_patterns = [
@@ -1398,31 +1896,7 @@ class ContextEngine:
         if any(re.search(pat, norm, re.IGNORECASE) for pat in num_pronounce_patterns):
             return "number_pronunciation_preference"
 
-        # 2J. Language Switch Intent (e.g. 'क्या आप हिंदी में बात कर सकते हैं?', 'इंग्लिशमध्ये ही माहिती दे', 'मराठीत बोला')
-        if any(re.search(p, norm, re.IGNORECASE) for p in [
-            r'हिंदी\s*(?:त|मध्ये|में)?\s*(?:बोल|बोला|बोलो|बात|सांगा|करायची|करो)',
-            r'hindi\s*(?:me|mein|speak|talk)',
-            r'can\s+you\s+speak\s+hindi',
-            r'speak\s+(?:in\s+)?hindi'
-        ]):
-            return "language_switch_hi"
-        has_transit_stop_ctx = any(w in norm for w in [
-            "थांब्या", "थांबा", "स्टॉप", "जायचं", "जायचे", "जाना", "बस", "गाडी", "रूट", "मार्ग",
-            "तिकीट", "भाडे", "english school", "stop", "station", "route", "bus", "ticket", "fare"
-        ])
-        if not has_transit_stop_ctx and any(re.search(p, norm, re.IGNORECASE) for p in [
-            r'(?:इंग्लिश|इंग्रजी)\s*(?:मध्ये|त)\s*(?:बोल|बोला|बोलू|सांगा|दे|द्या|सांग)',
-            r'(?:talk|speak|reply|give|tell)\s+(?:in\s+)?english',
-            r'can\s+you\s+speak\s+english'
-        ]):
-            return "language_switch_en"
-        if any(re.search(p, norm, re.IGNORECASE) for p in [
-            r'मराठी\s*(?:मध्ये|त|में)?\s*(?:बोल|बोला|सांगा)',
-            r'marathi\s*(?:me|mein|speak|talk)',
-            r'can\s+you\s+speak\s+marathi',
-            r'speak\s+(?:in\s+)?marathi'
-        ]):
-            return "language_switch_mr"
+        # 2J. Language Switch Intent already checked via _detect_language_switch_intent above
 
         # Genuine Bus Pass Queries (evaluated BEFORE OD search so 'मला मासिक बस पास पाहिजे' is never parsed as OD)
         if self.is_genuine_bus_pass_query(norm):
@@ -1906,6 +2380,136 @@ class ContextEngine:
                 }.get(lang, f"No route found between {orig_raw} and {dest_raw}.")
             return self._response(msg, "route_search", lang=lang)
 
+    def _restore_local_snapshot(self, session_id: str, pre_snapshot: Optional[SessionTransitContext]) -> None:
+        """Restores prior local context snapshot if a locked session commit fails closed."""
+        with self.sessions._lock:
+            if pre_snapshot is not None:
+                self.sessions._local[session_id] = pre_snapshot
+            else:
+                self.sessions._local.pop(session_id, None)
+
+    def update_policy_metadata(
+        self,
+        session_id: str,
+        active_policy_category: Optional[str],
+        active_domain_entities: List[str],
+        timeout: float = 1.0,
+    ) -> bool:
+        """
+        Updates policy follow-up metadata under a short per-session lock after re-reading
+        the latest authoritative context so concurrent journey/session edits are never overwritten.
+        """
+        if not session_id:
+            return False
+        with self.session_lock(session_id, timeout=timeout) as lock:
+            pre_ctx = self.get_context(session_id)
+            pre_snapshot = pre_ctx.model_copy(deep=True) if pre_ctx is not None else None
+            try:
+                latest = self.get_context(session_id)
+                if latest is None:
+                    return False
+                latest.active_policy_category = active_policy_category
+                latest.active_domain_entities = list(active_domain_entities)
+                lock.ensure_ownership()
+                self.save_context(latest)
+                return True
+            except SessionLockAcquisitionError:
+                self._restore_local_snapshot(session_id, pre_snapshot)
+                raise
+
+    def build_llm_history(self, session_id: str, max_turns: int = 3) -> List[Dict[str, str]]:
+        """
+        Builds chronological user/assistant conversation history from finalized turns in
+        ContextEngine without including un-finalized placeholders or duplicating current queries.
+        """
+        ctx = self.get_context(session_id)
+        if ctx is None:
+            return []
+
+        history: List[Dict[str, str]] = []
+        for turn in ctx.recent_turns:
+            if not isinstance(turn, dict):
+                continue
+            if turn.get("is_placeholder") or turn.get("response_source") in ("pending_llm", "degraded_recovery"):
+                continue
+            a_txt = str(turn.get("response_text") or "").strip()
+            if not a_txt:
+                continue
+            u_txt = str(turn.get("user_text") or turn.get("norm_q") or "").strip()
+            if u_txt:
+                history.append({"role": "user", "content": u_txt})
+            history.append({"role": "assistant", "content": a_txt})
+
+        if not history and ctx.last_response_text and str(ctx.last_response_text).strip():
+            history.append({"role": "assistant", "content": str(ctx.last_response_text).strip()})
+
+        max_msgs = max(1, int(max_turns)) * 2
+        return history[-max_msgs:]
+
+    def record_assistant_response(
+        self,
+        session_id: str,
+        response_text: Optional[str],
+        expected_turn_id: Optional[int] = None,
+        intent: Optional[str] = None,
+        response_source: str = "gemini_llm",
+        timeout: float = 1.0,
+    ) -> bool:
+        """
+        Persists the actual caller-facing assistant response (e.g. from Gemini / orchestrator)
+        under the distributed session lock without mutating stale/superseded turns or persisting
+        empty/degraded fallback placeholders.
+        """
+        if not session_id or not isinstance(response_text, str):
+            return False
+        clean_reply = response_text.strip()
+        if not clean_reply:
+            return False
+        if response_source == "degraded_recovery" or intent in ("degraded_llm_recovery", "degraded_context_recovery"):
+            return False
+
+        with self.session_lock(session_id, timeout=timeout) as lock:
+            pre_ctx = self.get_context(session_id)
+            pre_snapshot = pre_ctx.model_copy(deep=True) if pre_ctx is not None else None
+            try:
+                ctx = self.get_context(session_id)
+                if ctx is None:
+                    return False
+
+                if expected_turn_id is not None and int(ctx.turn_count) != int(expected_turn_id):
+                    logger.info(
+                        f"[ContextEngine] Ignoring stale assistant response for session {session_id}: "
+                        f"expected turn {expected_turn_id}, current turn {ctx.turn_count}"
+                    )
+                    return False
+
+                matched_entry = None
+                for entry in reversed(ctx.recent_turns):
+                    if not isinstance(entry, dict):
+                        continue
+                    if expected_turn_id is None or entry.get("turn_id") == int(expected_turn_id):
+                        matched_entry = entry
+                        break
+
+                if matched_entry is not None:
+                    matched_entry["response_text"] = clean_reply
+                    matched_entry["response_source"] = str(response_source or "gemini_llm")
+                    matched_entry["is_placeholder"] = False
+                    if intent:
+                        matched_entry["intent"] = str(intent)
+
+                if intent != "repeat":
+                    ctx.last_response_text = clean_reply
+                if intent:
+                    ctx.last_intent = str(intent)
+
+                lock.ensure_ownership()
+                self.save_context(ctx)
+                return True
+            except SessionLockAcquisitionError:
+                self._restore_local_snapshot(session_id, pre_snapshot)
+                raise
+
     def process_turn(
         self,
         session_id: str,
@@ -1914,26 +2518,54 @@ class ContextEngine:
     ) -> Dict[str, Any]:
         """
         Processes a conversation turn deterministically using structured session context.
-        Updates ctx.last_response_text for telephony repeat / clarification requests.
-        Ensures thread-safe and distributed concurrency safety via session_lock.
+        Updates ctx.last_response_text for finalized deterministic replies; defers LLM-handled
+        turn persistence until record_assistant_response() commits the actual model output.
         """
-        with self.session_lock(session_id):
-            norm_q = re.sub(r'[\u0964\u0965\.,!\?]+', ' ', (user_text or "").strip().lower())
+        with self.session_lock(session_id) as lock:
+            pre_ctx = self.get_context(session_id)
+            pre_snapshot = pre_ctx.model_copy(deep=True) if pre_ctx is not None else None
+            raw_user_text = (user_text or "").strip()
+            norm_q = re.sub(r'[\u0964\u0965\.,!\?]+', ' ', raw_user_text.lower())
             norm_q = re.sub(r'\s+', ' ', norm_q).strip()
-            res = self._process_turn_internal(session_id, user_text, language=language)
-            ctx = self.get_context(session_id)
-            if ctx:
-                if res.get("intent") != "repeat" and res.get("response_text"):
-                    ctx.last_response_text = res["response_text"]
-                if norm_q and res.get("intent") not in ("ambient_noise", "repeat") and res.get("response_text"):
-                    ctx.recent_turns.append({
-                        "norm_q": norm_q,
-                        "intent": str(res.get("intent") or "general"),
-                        "response_text": str(res.get("response_text") or ""),
-                    })
-                    ctx.recent_turns = ctx.recent_turns[-6:]
-                self.save_context(ctx)
-            return res
+            try:
+                res = self._process_turn_internal(session_id, user_text, language=language)
+                lock.ensure_ownership()
+                ctx = self.get_context(session_id)
+                if ctx:
+                    turn_num = int(ctx.turn_count)
+                    res["turn_id"] = turn_num
+                    is_det = bool(res.get("handled_deterministically", True))
+                    if is_det:
+                        if res.get("intent") != "repeat" and res.get("response_text"):
+                            ctx.last_response_text = res["response_text"]
+                        if norm_q and res.get("intent") not in ("ambient_noise", "repeat") and res.get("response_text"):
+                            ctx.recent_turns.append({
+                                "turn_id": turn_num,
+                                "user_text": raw_user_text,
+                                "norm_q": norm_q,
+                                "intent": str(res.get("intent") or "general"),
+                                "response_text": str(res.get("response_text") or ""),
+                                "response_source": "deterministic",
+                                "is_placeholder": False,
+                            })
+                            ctx.recent_turns = ctx.recent_turns[-6:]
+                    else:
+                        if norm_q and res.get("intent") not in ("ambient_noise", "repeat"):
+                            ctx.recent_turns.append({
+                                "turn_id": turn_num,
+                                "user_text": raw_user_text,
+                                "norm_q": norm_q,
+                                "intent": str(res.get("intent") or "general"),
+                                "response_text": "",
+                                "response_source": "pending_llm",
+                                "is_placeholder": True,
+                            })
+                            ctx.recent_turns = ctx.recent_turns[-6:]
+                    self.save_context(ctx)
+                return res
+            except SessionLockAcquisitionError:
+                self._restore_local_snapshot(session_id, pre_snapshot)
+                raise
 
     def _process_turn_internal(
         self,
@@ -1957,6 +2589,8 @@ class ContextEngine:
         ctx.turn_count += 1
         intent = self.detect_intent(user_text, ctx)
         ctx.last_intent = intent
+        if intent not in ("acknowledgment", "repeat", "ambient_noise"):
+            ctx.consecutive_ack_count = 0
         lang = ctx.language
 
         # -------------------------------------------------------------
@@ -1978,9 +2612,21 @@ class ContextEngine:
             lang = ctx.language
             return self._response(reply, intent, lang=lang, speech_text=reply)
 
-        # If user directly answered with an inquiry or command, lock language
+        if intent == "language_selection_retry":
+            retry_msg = (
+                "मला तुमची भाषा नीट समजली नाही. कृपया मराठी, हिंदी किंवा इंग्रजी — कोणती भाषा निवडावी ते सांगा."
+            )
+            return self._response(retry_msg, "language_selection_retry", lang=lang, speech_text=retry_msg)
+
+        # Lock language ONLY when user selects a language or makes a genuine actionable transit/booking request
+        # Never permanently lock language on noise, standalone acknowledgements, or ambiguous retry utterances
+        actionable_first_turn_intents = {
+            "pass_booking", "route_search", "next_bus", "timetable", "fare", "stops",
+            "helpline_complaint", "hospital_count", "nearby_hospital", "hospital_distance",
+            "hospital_navigation", "location_declaration", "intercity_out_of_domain", "termination",
+        }
         if getattr(ctx, "awaiting_language_selection", False):
-            if intent not in ("language_switch_hi", "language_switch_en", "language_switch_mr"):
+            if intent in actionable_first_turn_intents:
                 ctx.awaiting_language_selection = False
                 ctx.language_locked = True
 
@@ -2028,6 +2674,35 @@ class ContextEngine:
             }.get(lang, "Goodbye!")
             return self._response(msg, "termination", is_terminated=True, lang=lang)
 
+        if intent == "termination_clarification":
+            msg = {
+                "mr-IN": "तुम्हाला कॉल पुढे सुरू ठेवायचा आहे की कॉल बंद करायचा आहे? कृपया स्पष्ट सांगा.",
+                "hi-IN": "क्या आप कॉल जारी रखना चाहते हैं या कॉल बंद करना चाहते हैं? कृपया स्पष्ट बताएं।",
+                "en-IN": "Would you like to continue this call or end it? Please let me know."
+            }.get(lang, "Would you like to continue this call or end it?")
+            return self._response(msg, "termination_clarification", is_terminated=False, lang=lang, speech_text=msg)
+
+        # -------------------------------------------------------------
+        # 1B. Deterministic Bus Pass Appointment Booking State Machine
+        # -------------------------------------------------------------
+        if intent == "pass_booking":
+            from backend.app.services.pass_booking_service import pass_booking_service
+            from backend.app.services.voice_bookings import process_booking_turn
+
+            b_res = process_booking_turn(
+                ctx=ctx,
+                user_text=user_text,
+                lang=lang,
+                booking_service=self.booking_service or pass_booking_service,
+            )
+            return self._response(
+                b_res["response_text"],
+                intent=b_res.get("intent", "pass_booking"),
+                lang=lang,
+                handled_deterministically=True,
+                speech_text=b_res.get("speech_text"),
+            )
+
         # -------------------------------------------------------------
         # 2. Polite Thanks (Keeps session alive)
         # -------------------------------------------------------------
@@ -2043,6 +2718,22 @@ class ContextEngine:
         # 2A-1. Affirmation / Acknowledgment Intent ("हो.", "हो, बरं सर.", "बरं सर")
         # -------------------------------------------------------------
         if intent == "acknowledgment":
+            ctx.consecutive_ack_count = int(getattr(ctx, "consecutive_ack_count", 0)) + 1
+            if ctx.consecutive_ack_count >= 2:
+                if ctx.consecutive_ack_count == 2:
+                    msg = {
+                        "mr-IN": "तुम्हाला बस मार्ग आणि वेळेची माहिती हवी आहे की बस पास अपॉइंटमेंट बुक करायची आहे? कृपया स्पष्ट सांगा.",
+                        "hi-IN": "क्या आपको बस रूट और समय की जानकारी चाहिए या बस पास अपॉइंटमेंट बुक करनी है? कृपया स्पष्ट बताएं।",
+                        "en-IN": "Would you like bus route and timetable information, or would you like to book a bus pass appointment? Please let me know."
+                    }.get(lang, "Do you need bus information or a bus pass appointment?")
+                else:
+                    msg = {
+                        "mr-IN": "मला तुमचा प्रश्न समजला नाही. बस माहिती हवी असल्यास ठिकाण सांगा, पास अपॉइंटमेंटसाठी 'पास बुक करा' म्हणा, किंवा कॉल बंद करण्यासाठी 'नाही' सांगा.",
+                        "hi-IN": "मैं आपकी बात समझ नहीं पाया। बस की जानकारी के लिए जगह का नाम बताएं, पास बुकिंग के लिए 'पास बुक करें' बोलें, या कॉल बंद करने के लिए 'नहीं' कहें।",
+                        "en-IN": "I didn't catch a specific request. Tell me your bus route, say 'book pass appointment', or say 'no' to end the call."
+                    }.get(lang, "Please tell me if you need bus info, a pass appointment, or wish to end the call.")
+                return self._response(msg, "acknowledgment_clarification", lang=lang, speech_text=msg)
+
             if ctx.origin and not ctx.destination:
                 msg = {
                     "mr-IN": f"हो, आपण {ctx.origin_display or ctx.origin} वरून प्रवास करत आहात. तुम्हाला कोठे जायचे आहे?",
@@ -2242,7 +2933,7 @@ class ContextEngine:
             and ctx.recent_turns
             and ctx.recent_turns[-1].get("norm_q") == norm_rep_q
             and not ctx.metadata.get("complaint_bus_candidate")
-            and intent not in ("repeat", "greeting", "thanks", "acknowledgment", "negation", "termination", "ambient_noise", "out_of_domain", "conversation_recall", "language_choice_mr", "language_choice_hi", "language_choice_en", "language_switch_mr", "language_switch_hi", "language_switch_en")
+            and intent not in ("repeat", "greeting", "thanks", "acknowledgment", "negation", "termination", "termination_clarification", "ambient_noise", "out_of_domain", "conversation_recall", "language_choice_mr", "language_choice_hi", "language_choice_en", "language_switch_mr", "language_switch_hi", "language_switch_en")
         ):
             orig_d = ctx.origin_display or ctx.origin
             dest_d = ctx.destination_display or ctx.destination

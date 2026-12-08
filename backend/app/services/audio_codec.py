@@ -6,7 +6,7 @@ High performance, zero-dependency implementation using precomputed lookup tables
 import io
 import wave
 import struct
-from typing import List, Tuple, Optional
+from typing import Any, Dict, List, Tuple, Optional
 
 
 def _build_alaw_to_linear_table() -> List[int]:
@@ -253,4 +253,99 @@ def calculate_pcm16_rms(pcm_bytes: bytes) -> float:
         return (sum_sq / count) ** 0.5
     except Exception:
         return 0.0
+
+
+def analyze_pcm16_segment(
+    pcm_bytes: bytes,
+    sample_rate: int = 16000,
+    *,
+    frame_ms: int = 20,
+    voice_rms_threshold: float = 550.0,
+    min_voiced_ms: float = 160.0,
+) -> Dict[str, Any]:
+    """
+    Computes DC-removed speech metrics over 16-bit mono PCM so VAD and STT gates
+    can separate real speech from silence, DC hum, broadband static, and brief clicks.
+    """
+    count = len(pcm_bytes) // 2
+    if count < max(80, int(sample_rate * 0.01)):
+        return {
+            "duration_ms": round((count / max(sample_rate, 1)) * 1000.0, 1),
+            "voiced_ms": 0.0,
+            "voiced_frames": 0,
+            "total_frames": 0,
+            "ac_rms": 0.0,
+            "voiced_ac_rms": 0.0,
+            "max_abs": 0,
+            "zcr": 0.0,
+            "is_probable_speech": False,
+            "reason": "too_short",
+        }
+
+    samples = struct.unpack(f"<{count}h", pcm_bytes[: count * 2])
+    duration_ms = round((count / max(sample_rate, 1)) * 1000.0, 1)
+    overall_mean = sum(samples) / count
+    centered = [s - overall_mean for s in samples]
+    ac_rms = round((sum(x * x for x in centered) / count) ** 0.5, 1)
+    max_abs = int(max(abs(s) for s in samples))
+    total_zc = sum(1 for i in range(1, count) if (centered[i - 1] >= 0.0) != (centered[i] >= 0.0))
+    overall_zcr = round(total_zc / max(1, count - 1), 4)
+
+    frame_samples = max(1, int(sample_rate * frame_ms / 1000))
+    total_frames = 0
+    voiced_frames = 0
+    voiced_rms_sum = 0.0
+    voiced_zcr_sum = 0.0
+    static_voiced_frames = 0
+
+    for idx in range(0, count, frame_samples):
+        fr = samples[idx : idx + frame_samples]
+        if len(fr) < max(40, frame_samples // 2):
+            continue
+        total_frames += 1
+        fr_mean = sum(fr) / len(fr)
+        fr_centered = [s - fr_mean for s in fr]
+        fr_rms = (sum(x * x for x in fr_centered) / len(fr)) ** 0.5
+        fr_zc = sum(1 for k in range(1, len(fr_centered)) if (fr_centered[k - 1] >= 0.0) != (fr_centered[k] >= 0.0))
+        fr_zcr = fr_zc / max(1, len(fr_centered) - 1)
+        if fr_rms >= voice_rms_threshold:
+            if 0.008 <= fr_zcr <= 0.45:
+                voiced_frames += 1
+                voiced_rms_sum += fr_rms
+                voiced_zcr_sum += fr_zcr
+            else:
+                static_voiced_frames += 1
+
+    voiced_ms = round(voiced_frames * frame_ms, 1)
+    voiced_ac_rms = round(voiced_rms_sum / voiced_frames, 1) if voiced_frames else 0.0
+    voiced_zcr = round(voiced_zcr_sum / voiced_frames, 4) if voiced_frames else overall_zcr
+
+    if ac_rms < 120.0 or max_abs < 200:
+        reason = "silence_or_dc"
+        ok = False
+    elif voiced_frames == 0 and static_voiced_frames > 0:
+        reason = "static_or_hum"
+        ok = False
+    elif voiced_ms < min_voiced_ms or voiced_ac_rms < voice_rms_threshold:
+        reason = "insufficient_voiced_duration"
+        ok = False
+    elif voiced_zcr > 0.45:
+        reason = "static_or_non_speech"
+        ok = False
+    else:
+        reason = "valid_speech"
+        ok = True
+
+    return {
+        "duration_ms": duration_ms,
+        "voiced_ms": voiced_ms,
+        "voiced_frames": voiced_frames,
+        "total_frames": total_frames,
+        "ac_rms": ac_rms,
+        "voiced_ac_rms": voiced_ac_rms,
+        "max_abs": max_abs,
+        "zcr": voiced_zcr,
+        "is_probable_speech": ok,
+        "reason": reason,
+    }
 

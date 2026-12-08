@@ -16,10 +16,11 @@ from backend.app.integrations.sarvam.tts import tts_client
 from backend.app.integrations.llm.client import llm_client
 from backend.app.orchestrator.conversation_manager import conversation_manager
 from backend.app.services.language_detector import language_detector
-from backend.app.services.conversation_context import context_engine
+from backend.app.services.conversation_context import SessionLockAcquisitionError, context_engine
 from backend.app.services.number_formatter import format_text_for_speech
 from backend.app.services.session_store import SessionConflictError, SessionStoreUnavailableError
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
+from backend.app.services.voice_bookings import apply_voice_booking_result, maybe_commit_voice_booking
 
 logger = logging.getLogger("citylinc.ws")
 
@@ -96,6 +97,20 @@ async def _emit_ws_session_conflict(websocket: WebSocket, recover_listening: boo
             await websocket.send_json({"type": "status", "status": "listening"})
     except Exception as send_err:
         logger.debug(f"Failed sending WebSocket conflict error frame: {send_err}")
+
+
+async def _emit_ws_session_lock_unavailable(websocket: WebSocket, recover_listening: bool = True) -> None:
+    """Emits controlled lock-acquisition failure over WebSocket and restores listening state."""
+    try:
+        await websocket.send_json({
+            "type": "error",
+            "code": "SESSION_LOCK_UNAVAILABLE",
+            "message": "Session busy or temporarily unavailable; please retry.",
+        })
+        if recover_listening:
+            await websocket.send_json({"type": "status", "status": "listening"})
+    except Exception as send_err:
+        logger.debug(f"Failed sending WebSocket lock error frame: {send_err}")
 
 
 @router.websocket("/ws/conversation")
@@ -477,7 +492,12 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 low_confidence_short = (det_result.confidence < 0.4 and len(transcript) < 3)
                 ctx_turn = None
                 if not low_confidence_short:
-                    ctx_turn = context_engine.process_turn(session.session_id, transcript, language=detected_lang)
+                    try:
+                        ctx_turn = context_engine.process_turn(session.session_id, transcript, language=detected_lang)
+                    except SessionLockAcquisitionError:
+                        logger.error(f"WebSocket audio turn aborted for {session.session_id}: session lock unavailable.")
+                        await _emit_ws_session_lock_unavailable(websocket, recover_listening=True)
+                        continue
                     if ctx_turn.get("intent") == "ambient_noise" or ctx_turn.get("ignore_playback"):
                         logger.info(f"WebSocket: Silently ignoring ambient chatter: '{transcript}'")
                         await websocket.send_json({"type": "status", "status": "listening"})
@@ -522,6 +542,8 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     continue
 
                 # Step 2: Deterministic Transit Engine & Context Resolution
+                was_llm_turn = False
+                llm_failed = False
                 if low_confidence_short:
                     clarification = {
                         "mr-IN": "मला स्पष्ट समजले नाही. कृपया बस क्रमांक, वेळ किंवा पासबद्दल पुन्हा सांगा.",
@@ -540,12 +562,14 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                                 **ctx_turn["map_action"]
                             })
                     else:
+                        was_llm_turn = True
                         await websocket.send_json({"type": "status", "status": "thinking", "stage": "llm"})
                         try:
                             history_snapshot = [dict(msg) for msg in session.history]
                             reply = await llm_client.generate_response(history_snapshot, language_code=detected_lang)
                             speech_text = format_text_for_speech(reply, lang=detected_lang)
                         except Exception as e:
+                            llm_failed = True
                             logger.error(f"LLM generation error: {e}")
                             err_msgs = {
                                 "mr-IN": "क्षमस्व, माहिती मिळवण्यात अडचण आली. कृपया पुन्हा विचारा.",
@@ -566,6 +590,27 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                     reply, speech_text = apply_voice_complaint_result(
                         reply, speech_text, cmp_res, detected_lang, format_text_for_speech
                     )
+                    booking_res = maybe_commit_voice_booking(
+                        call_id=session.session_id,
+                        ctx_session=context_engine.get_context(session.session_id),
+                        caller_phone=None,
+                        language=detected_lang,
+                        channel="web_voice",
+                    )
+                    reply, speech_text = apply_voice_booking_result(
+                        reply, speech_text, booking_res, detected_lang, format_text_for_speech
+                    )
+                    if was_llm_turn and not llm_failed and reply and str(reply).strip():
+                        try:
+                            context_engine.record_assistant_response(
+                                session_id=session.session_id,
+                                response_text=reply,
+                                expected_turn_id=ctx_turn.get("turn_id"),
+                                intent=ctx_turn.get("intent"),
+                                response_source="llm_client",
+                            )
+                        except SessionLockAcquisitionError as lock_err:
+                            logger.warning(f"WebSocket audio skipped LLM context persistence: {lock_err}")
 
                 # Persist assistant turn BEFORE sending assistant transcript or TTS
                 try:
@@ -689,7 +734,13 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 })
 
                 await websocket.send_json({"type": "status", "status": "thinking"})
-                ctx_turn = context_engine.process_turn(session.session_id, text_input, language=detected_lang)
+                try:
+                    ctx_turn = context_engine.process_turn(session.session_id, text_input, language=detected_lang)
+                except SessionLockAcquisitionError:
+                    logger.error(f"WebSocket text turn aborted for {session.session_id}: session lock unavailable.")
+                    await _emit_ws_session_lock_unavailable(websocket, recover_listening=True)
+                    continue
+                was_llm_text_turn = False
                 if ctx_turn["handled_deterministically"]:
                     reply = ctx_turn["response_text"]
                     speech_text = ctx_turn.get("speech_text") or format_text_for_speech(reply, lang=detected_lang)
@@ -699,6 +750,7 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                             **ctx_turn["map_action"]
                         })
                 else:
+                    was_llm_text_turn = True
                     history_snapshot = [dict(msg) for msg in session.history]
                     reply = await llm_client.generate_response(history_snapshot, language_code=detected_lang)
                     speech_text = format_text_for_speech(reply, lang=detected_lang)
@@ -714,6 +766,27 @@ async def websocket_conversation_endpoint(websocket: WebSocket):
                 reply, speech_text = apply_voice_complaint_result(
                     reply, speech_text, cmp_res, detected_lang, format_text_for_speech
                 )
+                booking_res = maybe_commit_voice_booking(
+                    call_id=session.session_id,
+                    ctx_session=context_engine.get_context(session.session_id),
+                    caller_phone=None,
+                    language=detected_lang,
+                    channel="web_chat",
+                )
+                reply, speech_text = apply_voice_booking_result(
+                    reply, speech_text, booking_res, detected_lang, format_text_for_speech
+                )
+                if was_llm_text_turn and reply and str(reply).strip():
+                    try:
+                        context_engine.record_assistant_response(
+                            session_id=session.session_id,
+                            response_text=reply,
+                            expected_turn_id=ctx_turn.get("turn_id"),
+                            intent=ctx_turn.get("intent"),
+                            response_source="llm_client",
+                        )
+                    except SessionLockAcquisitionError as lock_err:
+                        logger.warning(f"WebSocket text skipped LLM context persistence: {lock_err}")
 
                 try:
                     session, appended = conversation_manager.mutate_and_save(

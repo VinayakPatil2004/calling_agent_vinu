@@ -125,15 +125,35 @@ class LLMClient:
         Tier 3: Smart local semantic fallback guaranteeing zero dead-air.
         """
         effective_language = language or language_code or "mr-IN"
+        sanitized_messages: List[Dict[str, str]] = []
+        for m in messages or []:
+            if not isinstance(m, dict):
+                continue
+            r = m.get("role")
+            c = m.get("content")
+            if isinstance(r, str) and isinstance(c, str) and c.strip():
+                sanitized_messages.append({"role": r.strip(), "content": c.strip()})
+
         user_message = ""
-        for m in reversed(messages):
-            if m.get("role") == "user":
-                user_message = m.get("content", "").strip()
+        last_user_idx = -1
+        for idx in range(len(sanitized_messages) - 1, -1, -1):
+            if sanitized_messages[idx]["role"] in ("user", "caller"):
+                user_message = sanitized_messages[idx]["content"]
+                last_user_idx = idx
                 break
+
+        # Exclude the trailing current-turn user message when passing prior history to GeminiClient
+        # so Gemini never receives the current question twice.
+        if last_user_idx == len(sanitized_messages) - 1 and last_user_idx >= 0:
+            prior_gemini_history = sanitized_messages[:-1]
+        else:
+            prior_gemini_history = list(sanitized_messages)
 
         # Check transit relevance: if user utterance is off-domain ambient chatter, return empty string
         # Never drop queries if active conversation history exists (e.g. conversational follow-ups, complaints, questions)
-        has_history = len(messages) > 1 or any(m.get("role") in ("assistant", "model") for m in messages)
+        has_history = len(prior_gemini_history) > 0 or any(
+            m.get("role") in ("assistant", "model") for m in sanitized_messages
+        )
         if not has_history:
             try:
                 from backend.app.services.conversation_context import context_engine
@@ -160,7 +180,7 @@ class LLMClient:
             "3. Do NOT use markdown asterisks (**bold**), headers (#), bullet points (-), or emojis."
         )
 
-        full_messages = [{"role": "system", "content": system_prompt}] + messages[-6:]
+        full_messages = [{"role": "system", "content": system_prompt}] + sanitized_messages[-6:]
 
         # 2. Tier 2: Cascade cloud providers with tool calling inside 3.5s budget
         async def _cascade_providers() -> Optional[str]:
@@ -172,7 +192,7 @@ class LLMClient:
                         user_message=user_message,
                         transit_context=relevant_context,
                         language=effective_language,
-                        conversation_history=messages
+                        conversation_history=prior_gemini_history
                     )
                     if gem_reply:
                         logger.info(f"[LLMClient] Gemini 3.5 Flash resolved answer: '{gem_reply}'")

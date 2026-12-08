@@ -44,16 +44,17 @@ ROLE_CATALOG: Dict[str, Dict[str, Any]] = {
     "SUPER_ADMIN": {
         "role": "SUPER_ADMIN",
         "label": "Super Administrator",
-        "description": "Full read and write access across all 10 console modules including user and RBAC management.",
+        "description": "Full read and write access across all console modules including bookings, user, and RBAC management.",
         "read_modules": [
-            "overview", "calls", "complaints", "query_intelligence", "analytics",
+            "overview", "calls", "complaints", "bookings", "query_intelligence", "analytics",
             "health", "incidents", "knowledge", "users", "audit_logs",
         ],
         "write_modules": [
-            "complaints", "query_intelligence", "health", "incidents", "users",
+            "complaints", "bookings", "query_intelligence", "health", "incidents", "users",
         ],
         "permissions": [
             "overview:read", "calls:read", "complaints:read", "complaints:write",
+            "bookings:read", "bookings:write",
             "query_intelligence:read", "query_intelligence:write", "analytics:read",
             "health:read", "health:write", "incidents:read", "incidents:write",
             "knowledge:read", "users:read", "users:write", "audit_logs:read",
@@ -62,16 +63,17 @@ ROLE_CATALOG: Dict[str, Dict[str, Any]] = {
     "OPERATIONS_MANAGER": {
         "role": "OPERATIONS_MANAGER",
         "label": "Operations Manager",
-        "description": "Read access to all operational modules and audit logs; manage complaints, query intelligence, and incidents; cannot manage admin users.",
+        "description": "Read access to all operational modules and audit logs; manage complaints, bookings, query intelligence, and incidents; cannot manage admin users.",
         "read_modules": [
-            "overview", "calls", "complaints", "query_intelligence", "analytics",
+            "overview", "calls", "complaints", "bookings", "query_intelligence", "analytics",
             "health", "incidents", "knowledge", "users", "audit_logs",
         ],
         "write_modules": [
-            "complaints", "query_intelligence", "incidents",
+            "complaints", "bookings", "query_intelligence", "incidents",
         ],
         "permissions": [
             "overview:read", "calls:read", "complaints:read", "complaints:write",
+            "bookings:read", "bookings:write",
             "query_intelligence:read", "query_intelligence:write", "analytics:read",
             "health:read", "incidents:read", "incidents:write",
             "knowledge:read", "users:read", "audit_logs:read",
@@ -119,14 +121,14 @@ ROLE_CATALOG: Dict[str, Dict[str, Any]] = {
     "AUDITOR_READ_ONLY": {
         "role": "AUDITOR_READ_ONLY",
         "label": "Auditor (Read-Only)",
-        "description": "Strict read-only GET visibility across all 10 modules including audit logs and users; all mutations denied with 403.",
+        "description": "Strict read-only GET visibility across all operational modules including bookings, audit logs, and users; all mutations denied with 403.",
         "read_modules": [
-            "overview", "calls", "complaints", "query_intelligence", "analytics",
+            "overview", "calls", "complaints", "bookings", "query_intelligence", "analytics",
             "health", "incidents", "knowledge", "users", "audit_logs",
         ],
         "write_modules": [],
         "permissions": [
-            "overview:read", "calls:read", "complaints:read",
+            "overview:read", "calls:read", "complaints:read", "bookings:read",
             "query_intelligence:read", "analytics:read", "health:read",
             "incidents:read", "knowledge:read", "users:read", "audit_logs:read",
         ],

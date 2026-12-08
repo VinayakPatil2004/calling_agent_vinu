@@ -31,6 +31,13 @@ MALE_EDGE_VOICES: Dict[str, str] = {
 }
 
 
+def resolve_edge_voice(language_code: str = "mr-IN", voice: Optional[str] = None) -> str:
+    """Resolves explicit Edge-TTS voice or consistent male voice for the target language."""
+    if voice and str(voice).strip():
+        return str(voice).strip()
+    return MALE_EDGE_VOICES.get(language_code, MALE_EDGE_VOICES["mr-IN"])
+
+
 class EdgeTTSService:
     """
     Asynchronous Edge-TTS Synthesis Service with timeout protection.
@@ -38,7 +45,7 @@ class EdgeTTSService:
     """
 
     def __init__(self, default_voices: Optional[Dict[str, str]] = None, timeout_seconds: float = 4.5):
-        self.voices = default_voices or DEFAULT_EDGE_VOICES
+        self.voices = default_voices or MALE_EDGE_VOICES
         self.timeout_seconds = timeout_seconds
 
     async def synthesize(
@@ -59,7 +66,11 @@ class EdgeTTSService:
         if not clean_text:
             return None
 
-        target_voice = voice or self.voices.get(language_code, "mr-IN-AarohiNeural")
+        target_voice = (
+            voice.strip()
+            if isinstance(voice, str) and voice.strip()
+            else self.voices.get(language_code, MALE_EDGE_VOICES["mr-IN"])
+        )
 
         try:
             async def _generate() -> bytes:
@@ -74,19 +85,37 @@ class EdgeTTSService:
             audio_data = await asyncio.wait_for(_generate(), timeout=self.timeout_seconds)
             if audio_data and len(audio_data) > 200:
                 logger.info(
-                    f"[Edge-TTS Success] Generated {len(audio_data)} bytes MP3 via {target_voice} "
-                    f"for text: '{clean_text[:35]}...'"
+                    "[Edge-TTS Success] provider=edge_tts voice=%s lang=%s bytes=%d chars=%d",
+                    target_voice,
+                    language_code,
+                    len(audio_data),
+                    len(clean_text),
                 )
                 return audio_data
             else:
-                logger.warning(f"[Edge-TTS Empty] Output too small: {len(audio_data) if audio_data else 0} bytes.")
+                logger.warning(
+                    "[Edge-TTS Empty] provider=edge_tts voice=%s lang=%s bytes=%d",
+                    target_voice,
+                    language_code,
+                    len(audio_data) if audio_data else 0,
+                )
                 return None
 
         except asyncio.TimeoutError:
-            logger.error(f"[Edge-TTS Timeout] Exceeded {self.timeout_seconds}s limit for: '{clean_text[:30]}...'")
+            logger.error(
+                "[Edge-TTS Timeout] provider=edge_tts voice=%s lang=%s timeout=%.1fs",
+                target_voice,
+                language_code,
+                self.timeout_seconds,
+            )
             return None
         except Exception as e:
-            logger.error(f"[Edge-TTS Error] Failed synthesis: {e}")
+            logger.error(
+                "[Edge-TTS Error] provider=edge_tts voice=%s lang=%s error=%s",
+                target_voice,
+                language_code,
+                e,
+            )
             return None
 
 

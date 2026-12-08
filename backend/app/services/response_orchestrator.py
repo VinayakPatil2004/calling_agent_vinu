@@ -135,14 +135,23 @@ class ResponseOrchestrator:
         if policy_res.matched and policy_res.handled_deterministically and policy_res.answer_text:
             if session_id:
                 try:
-                    from backend.app.services.conversation_context import context_engine
-                    s_ctx = context_engine.get_context(session_id)
-                    if s_ctx:
-                        s_ctx.active_policy_category = policy_res.category
-                        s_ctx.active_domain_entities = [policy_res.category, policy_res.intent or ""]
-                        context_engine.save_context(s_ctx)
-                except Exception:
-                    pass
+                    from backend.app.services.conversation_context import (
+                        SessionLockAcquisitionError,
+                        context_engine,
+                    )
+                    context_engine.update_policy_metadata(
+                        session_id=session_id,
+                        active_policy_category=policy_res.category,
+                        active_domain_entities=[policy_res.category, policy_res.intent or ""],
+                    )
+                except SessionLockAcquisitionError as lock_err:
+                    logger.warning(
+                        f"[Orchestrator] Skipped policy metadata persistence for session {session_id}: {lock_err}"
+                    )
+                except Exception as meta_err:
+                    logger.warning(
+                        f"[Orchestrator] Failed updating policy metadata for session {session_id}: {meta_err}"
+                    )
             total_ms = round((time.perf_counter() - t_start) * 1000, 2)
             logger.info(
                 f"[Orchestrator] Tier-1 Policy Template MATCHED: {policy_res.policy_id} "
@@ -209,6 +218,16 @@ class ResponseOrchestrator:
             active_cat or active_ents or
             (conversation_history and len(conversation_history) > 0)
         )
+        effective_history = list(conversation_history) if isinstance(conversation_history, list) else None
+        if effective_history is None and session_id:
+            try:
+                from backend.app.services.conversation_context import context_engine
+                effective_history = context_engine.build_llm_history(session_id, max_turns=3)
+                if effective_history:
+                    has_prior_context = True
+            except Exception:
+                effective_history = None
+
         if not has_prior_context and session_id:
             try:
                 from backend.app.services.conversation_context import context_engine
@@ -258,7 +277,7 @@ class ResponseOrchestrator:
                 user_message=clean_query,
                 transit_context=context_snippet,
                 language=language,
-                conversation_history=conversation_history
+                conversation_history=effective_history
             )
             llm_ms = round((time.perf_counter() - t_llm_start) * 1000, 2)
             total_ms = round((time.perf_counter() - t_start) * 1000, 2)

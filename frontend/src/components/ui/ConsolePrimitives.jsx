@@ -12,18 +12,18 @@ export function StatusBadge({ value }) {
     text = "var(--color-success)";
     border = "rgba(30, 122, 86, 0.25)";
   } else if (
-    ["DEGRADED", "PENDING", "PENDING_APPROVAL", "UNDER_REVIEW", "ASSIGNED", "IN_PROGRESS", "INVESTIGATING", "MITIGATED", "MEDIUM", "SEV-3", "STANDALONE"].includes(v)
+    ["DEGRADED", "PENDING", "PENDING_APPROVAL", "UNDER_REVIEW", "ASSIGNED", "IN_PROGRESS", "INVESTIGATING", "MITIGATED", "MEDIUM", "SEV-3", "STANDALONE", "HOLD", "CHECKED_IN"].includes(v)
   ) {
     bg = "var(--color-warning-subtle)";
     text = "var(--color-warning)";
     border = "rgba(200, 109, 45, 0.28)";
   } else if (
-    ["OPEN", "CRITICAL", "HIGH", "SEV-1", "SEV-2", "UNAVAILABLE", "FAILED", "REJECTED", "REJECTED_LIMIT", "BREACHED", "BLOCKED", "INACTIVE"].includes(v)
+    ["OPEN", "CRITICAL", "HIGH", "SEV-1", "SEV-2", "UNAVAILABLE", "FAILED", "REJECTED", "REJECTED_LIMIT", "BREACHED", "BLOCKED", "INACTIVE", "CANCELLED", "NO_SHOW"].includes(v)
   ) {
     bg = "var(--color-danger-subtle)";
     text = "var(--color-danger)";
     border = "rgba(200, 75, 75, 0.28)";
-  } else if (["NEW", "CONNECTED", "SEV-4"].includes(v)) {
+  } else if (["NEW", "CONNECTED", "SEV-4", "CONFIRMED", "AVAILABLE"].includes(v)) {
     bg = "var(--color-info-subtle)";
     text = "var(--color-info)";
     border = "rgba(27, 59, 111, 0.25)";

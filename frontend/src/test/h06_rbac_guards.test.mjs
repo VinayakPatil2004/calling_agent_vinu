@@ -18,12 +18,14 @@ const SRC_DIR = path.resolve(__dirname, "..");
 const ROLE_PERMISSIONS_FROM_CATALOG = {
   SUPER_ADMIN: [
     "overview:read", "calls:read", "complaints:read", "complaints:write",
+    "bookings:read", "bookings:write",
     "query_intelligence:read", "query_intelligence:write", "analytics:read",
     "health:read", "health:write", "incidents:read", "incidents:write",
     "knowledge:read", "users:read", "users:write", "audit_logs:read",
   ],
   OPERATIONS_MANAGER: [
     "overview:read", "calls:read", "complaints:read", "complaints:write",
+    "bookings:read", "bookings:write",
     "query_intelligence:read", "query_intelligence:write", "analytics:read",
     "health:read", "incidents:read", "incidents:write",
     "knowledge:read", "users:read", "audit_logs:read",
@@ -41,7 +43,7 @@ const ROLE_PERMISSIONS_FROM_CATALOG = {
     "incidents:read", "incidents:write", "knowledge:read",
   ],
   AUDITOR_READ_ONLY: [
-    "overview:read", "calls:read", "complaints:read",
+    "overview:read", "calls:read", "complaints:read", "bookings:read",
     "query_intelligence:read", "analytics:read", "health:read",
     "incidents:read", "knowledge:read", "users:read", "audit_logs:read",
   ],
@@ -59,7 +61,11 @@ test("Route permissions derive directly from NAV_ITEMS and fix SYSTEM_OPERATOR /
   assert.equal(getRoutePermission("/audit-logs"), "audit_logs:read");
   assert.equal(getRoutePermission("/settings"), null);
   assert.equal(resolveCanonicalRoutePath("/users/"), "/users-roles");
+  assert.equal(getRoutePermission("/ticket-pass"), "bookings:read");
+  assert.equal(getRoutePermission("/pass-bookings"), "bookings:read");
   assert.equal(getRouteMetadata("/knowledge")?.label, "Bus Routes & Map");
+  assert.equal(getRouteMetadata("/ticket-pass")?.section, "Operations");
+  assert.equal(getRouteMetadata("/ticket-pass")?.label, "Pass Bookings");
 
   // Every permissioned nav item matches an exact authoritative permission in ROLE_CATALOG
   const allCatalogPerms = new Set(Object.values(ROLE_PERMISSIONS_FROM_CATALOG).flat());

@@ -30,7 +30,8 @@ from backend.app.services.conversation_context import (
     SessionTransitContext,
     RedisConnectionManager,
     RedisStateMapping,
-    SessionDistributedLock
+    SessionDistributedLock,
+    SessionLockAcquisitionError,
 )
 from backend.app.services.response_orchestrator import (
     response_orchestrator,
@@ -233,53 +234,109 @@ def test_gate2_duplicate_webhook_idempotency():
 # ============================================================================
 def test_gate2_distributed_session_lock_mutual_exclusion():
     """
-    Verifies that SessionDistributedLock guarantees mutual exclusion
-    when multiple threads contest the lock for the same CallSid.
+    Verifies fail-closed mutual exclusion across real threads using SessionDistributedLock:
+    - Thread 1 (Worker A) acquires Redis + thread lock.
+    - Thread 2 (Worker B) times out under contention, raises SessionLockAcquisitionError,
+      and NEVER enters the protected critical section.
+    - After Worker A exits cleanly, Worker B acquires the lock.
     """
     has_redis = _check_redis()
     sid = f"vl_lock_test_{uuid.uuid4().hex[:8]}"
 
     if has_redis:
-        mgr = RedisConnectionManager(redis_url=REDIS_TEST_URL)
-        thread_lock = threading.RLock()
-        lock1 = SessionDistributedLock(sid, mgr, thread_lock, timeout=0.5, lock_ttl_ms=3000)
-        lock2 = SessionDistributedLock(sid, mgr, thread_lock, timeout=0.2, lock_ttl_ms=3000)
-
-        with lock1:
-            assert lock1.acquired_redis is True or lock1.acquired_thread is True
-            # Second lock fails under contention
-            with lock2:
-                # In Redis, lock2 cannot acquire the Redis mutex
-                assert lock2.acquired_redis is False or lock2.acquired_thread is False
+        mgr1 = RedisConnectionManager(redis_url=REDIS_TEST_URL)
+        mgr2 = RedisConnectionManager(redis_url=REDIS_TEST_URL)
     else:
-        # Standalone mock verification of mutual exclusion
-        active_locks = set()
-        lock_barrier = threading.Lock()
+        class _OfflineLuaRedis:
+            def __init__(self):
+                self._mu = threading.Lock()
+                self._kv = {}
 
-        class MockDistributedLock:
-            def __init__(self, key):
-                self.key = key
-                self.acquired = False
+            def ping(self):
+                return True
 
-            def __enter__(self):
-                with lock_barrier:
-                    if self.key in active_locks:
-                        self.acquired = False
-                    else:
-                        active_locks.add(self.key)
-                        self.acquired = True
-                return self
+            def set(self, key, val, nx=False, px=None):
+                with self._mu:
+                    now = time.monotonic()
+                    rec = self._kv.get(key)
+                    if rec and rec[1] > now and nx:
+                        return False
+                    exp = now + (px / 1000.0) if px else float("inf")
+                    self._kv[key] = (val, exp)
+                    return True
 
-            def __exit__(self, exc_type, exc_val, exc_tb):
-                with lock_barrier:
-                    if self.acquired:
-                        active_locks.discard(self.key)
-                        self.acquired = False
+            def get(self, key):
+                with self._mu:
+                    rec = self._kv.get(key)
+                    if not rec or rec[1] <= time.monotonic():
+                        self._kv.pop(key, None)
+                        return None
+                    return rec[0]
 
-        with MockDistributedLock(sid) as l1:
-            assert l1.acquired is True
-            with MockDistributedLock(sid) as l2:
-                assert l2.acquired is False
+            def eval(self, script, numkeys, key, token, *extra):
+                with self._mu:
+                    rec = self._kv.get(key)
+                    if not rec or rec[1] <= time.monotonic():
+                        self._kv.pop(key, None)
+                        return 0
+                    if rec[0] != token:
+                        return 0
+                    if "pexpire" in script and extra:
+                        self._kv[key] = (rec[0], time.monotonic() + (int(extra[0]) / 1000.0))
+                        return 1
+                    del self._kv[key]
+                    return 1
+
+        shared_mock = _OfflineLuaRedis()
+        mgr1 = RedisConnectionManager(redis_url="")
+        mgr1.client = shared_mock
+        mgr1.is_configured = True
+        mgr1.is_available = True
+        mgr2 = RedisConnectionManager(redis_url="")
+        mgr2.client = shared_mock
+        mgr2.is_configured = True
+        mgr2.is_available = True
+
+    tl1 = threading.RLock()
+    tl2 = threading.RLock()
+    lock1 = SessionDistributedLock(sid, mgr1, tl1, timeout=1.0, lock_ttl_ms=3000)
+    lock2 = SessionDistributedLock(sid, mgr2, tl2, timeout=0.15, lock_ttl_ms=3000)
+
+    held = threading.Event()
+    release = threading.Event()
+    worker2_entered = 0
+    worker2_errors = []
+
+    def worker1():
+        with lock1:
+            assert lock1.acquired_redis is True and lock1.acquired_thread is True
+            held.set()
+            assert release.wait(timeout=2.0)
+
+    def worker2():
+        nonlocal worker2_entered
+        assert held.wait(timeout=2.0)
+        try:
+            with lock2:
+                worker2_entered += 1
+        except SessionLockAcquisitionError as exc:
+            worker2_errors.append(exc)
+
+    t1 = threading.Thread(target=worker1)
+    t2 = threading.Thread(target=worker2)
+    t1.start()
+    t2.start()
+    t2.join(timeout=3.0)
+    release.set()
+    t1.join(timeout=3.0)
+
+    assert len(worker2_errors) == 1
+    assert worker2_entered == 0
+
+    # After Worker 1 released cleanly, Worker 2 can acquire
+    lock2_retry = SessionDistributedLock(sid, mgr2, tl2, timeout=1.0, lock_ttl_ms=3000)
+    with lock2_retry:
+        assert lock2_retry.acquired_redis is True and lock2_retry.acquired_thread is True
 
 
 # ============================================================================

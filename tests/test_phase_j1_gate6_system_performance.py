@@ -24,7 +24,8 @@ from backend.app.services.conversation_context import (
     ContextEngine,
     SessionTransitContext,
     RedisConnectionManager,
-    SessionDistributedLock
+    SessionDistributedLock,
+    SessionLockAcquisitionError,
 )
 
 REDIS_TEST_URL = settings.REDIS_URL or "redis://127.0.0.1:6379/0"
@@ -326,15 +327,21 @@ def test_gate6_distributed_lock_contention_and_fairness():
 
     acquired_tokens: List[str] = []
     lock_records: List[int] = []
+    rejected_count = 0
     lock_obj = threading.Lock()
 
     def worker_acquire(worker_id: int):
-        with engine.session_lock(contended_sid, timeout=0.1) as lock:
-            if lock.acquired_redis:
+        nonlocal rejected_count
+        try:
+            with engine.session_lock(contended_sid, timeout=0.1) as lock:
+                assert lock.acquired_redis is True
                 with lock_obj:
                     acquired_tokens.append(lock.token)
                     lock_records.append(worker_id)
                 time.sleep(0.04)  # hold lock for 40ms
+        except SessionLockAcquisitionError:
+            with lock_obj:
+                rejected_count += 1
 
     threads = [threading.Thread(target=worker_acquire, args=(i,)) for i in range(5)]
     for t in threads:
@@ -344,6 +351,7 @@ def test_gate6_distributed_lock_contention_and_fairness():
 
     # At least 1 thread acquired the lock, and all acquired tokens must be distinct
     assert len(acquired_tokens) >= 1, "Expected at least 1 lock acquisition"
+    assert len(acquired_tokens) + rejected_count == 5
     assert len(acquired_tokens) == len(set(acquired_tokens)), "Duplicate token acquired concurrently!"
 
     # Verify lock key is cleaned up after all releases

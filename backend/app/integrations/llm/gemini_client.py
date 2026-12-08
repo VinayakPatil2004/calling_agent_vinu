@@ -50,6 +50,65 @@ SYSTEM_PROMPTS = {
 }
 
 
+def build_gemini_contents(
+    user_message: str,
+    transit_context: str = "",
+    conversation_history: Optional[List[Dict[str, Any]]] = None,
+    max_history_messages: int = 6,
+) -> List[Dict[str, Any]]:
+    """
+    Constructs a bounded, sanitized Gemini `contents` payload without mutating caller data
+    and without duplicating the trailing current-turn user query.
+    """
+    clean_user_msg = str(user_message).strip()
+
+    sanitized: List[Dict[str, str]] = []
+    if isinstance(conversation_history, list):
+        for turn in conversation_history:
+            if not isinstance(turn, dict):
+                continue
+            raw_role = turn.get("role")
+            raw_content = turn.get("content")
+            if not isinstance(raw_role, str) or not isinstance(raw_content, str):
+                continue
+            role_norm = raw_role.strip().lower()
+            content_norm = raw_content.strip()
+            if not content_norm:
+                continue
+            if role_norm in ("user", "caller"):
+                mapped_role = "user"
+            elif role_norm in ("assistant", "model"):
+                mapped_role = "model"
+            else:
+                # Ignore system/tool/unknown entries; system instructions belong in system_instruction
+                continue
+            sanitized.append({"role": mapped_role, "text": content_norm})
+
+    # Strip ONLY an unresponded trailing current-turn user message matching user_message
+    # while preserving earlier legitimate repeated user turns separated by model replies.
+    if (
+        sanitized
+        and sanitized[-1]["role"] == "user"
+        and sanitized[-1]["text"] == clean_user_msg
+    ):
+        sanitized.pop()
+
+    if max_history_messages > 0 and len(sanitized) > max_history_messages:
+        sanitized = sanitized[-max_history_messages:]
+
+    contents: List[Dict[str, Any]] = [
+        {"role": item["role"], "parts": [{"text": item["text"]}]}
+        for item in sanitized
+    ]
+
+    parts_text = ""
+    if transit_context:
+        parts_text += f"अधिकृत संदर्भ:\n{transit_context}\n\n"
+    parts_text += f"प्रवाशाचा प्रश्न: {clean_user_msg}"
+    contents.append({"role": "user", "parts": [{"text": parts_text}]})
+    return contents
+
+
 class GeminiClient:
     """Async Gemini client optimized for ultra-low-latency telephony completions."""
 
@@ -82,30 +141,17 @@ class GeminiClient:
         """
         Generates a crisp, voice-ready answer grounded in CityLinc transit context.
         """
-        if not user_message:
+        if not isinstance(user_message, str) or not user_message.strip():
             return ""
 
         effective_lang = language if language in SYSTEM_PROMPTS else "mr-IN"
         sys_inst = SYSTEM_PROMPTS[effective_lang]
 
-        # Prepare prompt combining context and user query
-        parts_text = ""
-        if transit_context:
-            parts_text += f"अधिकृत संदर्भ:\n{transit_context}\n\n"
-        parts_text += f"प्रवाशाचा प्रश्न: {user_message}"
-
-        # Construct messages payload including short conversation history if available
-        contents = []
-        if conversation_history:
-            for turn in conversation_history[-4:]:
-                r = turn.get("role")
-                c = turn.get("content", "").strip()
-                if not c:
-                    continue
-                role = "user" if r in ("user", "caller") else "model"
-                contents.append({"role": role, "parts": [{"text": c}]})
-
-        contents.append({"role": "user", "parts": [{"text": parts_text}]})
+        contents = build_gemini_contents(
+            user_message=user_message,
+            transit_context=transit_context,
+            conversation_history=conversation_history,
+        )
 
         payload = {
             "system_instruction": {"parts": [{"text": sys_inst}]},

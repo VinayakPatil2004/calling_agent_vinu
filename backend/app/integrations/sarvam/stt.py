@@ -4,10 +4,12 @@ Supports Saaras v4 model with multilingual auto-detection (mr-IN, hi-IN, en-IN).
 """
 import io
 import logging
+import re
 from typing import Dict, Any, Optional
 import httpx
 from backend.app.core.config import settings
 from backend.app.core.exceptions import SarvamAPIError
+from backend.app.services.audio_codec import analyze_pcm16_segment, wav_to_pcm
 from backend.app.services.circuit_breaker import sarvam_circuit_breaker
 
 logger = logging.getLogger("citylinc.sarvam.stt")
@@ -59,6 +61,35 @@ class SarvamSTTClient:
                 "user_message_hi": "आपकी आवाज़ साफ़ सुनाई नहीं दी। कृपया दोबारा बोलें।",
                 "user_message_en": "I couldn't hear you clearly. Please try again."
             }
+
+        # Guard against dead silence / static WAV containers reaching Sarvam and hallucinating short tokens
+        if len(audio_bytes) >= 44 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+            try:
+                pcm_raw, srate = wav_to_pcm(audio_bytes)
+                wav_metrics = analyze_pcm16_segment(pcm_raw, sample_rate=srate or 16000, min_voiced_ms=100.0, voice_rms_threshold=350.0)
+                if not wav_metrics["is_probable_speech"]:
+                    logger.info(
+                        "[STT Gate] Rejected WAV pre-flight (%s): dur=%.1fms voiced=%.1fms ac_rms=%.1f zcr=%.4f bytes=%d",
+                        wav_metrics["reason"],
+                        wav_metrics["duration_ms"],
+                        wav_metrics["voiced_ms"],
+                        wav_metrics["ac_rms"],
+                        wav_metrics["zcr"],
+                        len(audio_bytes),
+                    )
+                    return {
+                        "transcript": "",
+                        "language_code": language_code,
+                        "error": wav_metrics["reason"],
+                        "audio_metrics": wav_metrics,
+                    }
+            except Exception as wav_err:
+                logger.warning(f"[STT Gate] Unreadable WAV payload ({len(audio_bytes)} bytes): {wav_err}")
+                return {
+                    "transcript": "",
+                    "language_code": language_code,
+                    "error": "unreadable_audio",
+                }
 
         target_model = model or self.model
 
@@ -201,14 +232,32 @@ class SarvamSTTClient:
                 res_json = response.json()
                 transcript = res_json.get("transcript", "").strip()
                 detected_lang = res_json.get("language_code", language_code)
+                confidence_val = res_json.get("language_probability") or res_json.get("confidence")
+                try:
+                    stt_confidence = float(confidence_val) if confidence_val is not None else None
+                except (TypeError, ValueError):
+                    stt_confidence = None
+
+                # Filter pure punctuation / meaningless artifacts
+                if transcript and not re.sub(r"[\s\u0964\u0965.,!?;:\"'“”‘’()\-]+", "", transcript):
+                    logger.info("[STT Gate] Dropped punctuation-only transcript.")
+                    transcript = ""
+
                 sarvam_circuit_breaker.record_success()
-                
+
                 transcript_len = len(transcript)
                 word_count = len(transcript.split())
-                logger.info(f"STT Transcript: Length: {transcript_len} chars, Words: {word_count} [Lang: {detected_lang}]")
+                logger.info(
+                    "STT Transcript: Length: %d chars, Words: %d [Lang: %s, Conf: %s]",
+                    transcript_len,
+                    word_count,
+                    detected_lang,
+                    f"{stt_confidence:.2f}" if stt_confidence is not None else "n/a",
+                )
                 return {
                     "transcript": transcript,
                     "language_code": detected_lang,
+                    "confidence": stt_confidence,
                     "raw": res_json
                 }
 

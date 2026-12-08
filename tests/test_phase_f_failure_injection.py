@@ -22,7 +22,13 @@ from fastapi.testclient import TestClient
 
 from backend.app.main import app
 from backend.app.core.config import settings
-from backend.app.services.conversation_context import ContextEngine
+from backend.app.services.conversation_context import (
+    ContextEngine,
+    RedisConnectionManager,
+    RedisStateMapping,
+    SessionLockAcquisitionError,
+    SessionTransitContext,
+)
 from backend.app.services.free_stt_service import free_stt_service
 from backend.app.integrations.sarvam.stt import SarvamSTTClient
 from backend.app.services.circuit_breaker import sarvam_circuit_breaker
@@ -33,45 +39,143 @@ from backend.app.services.call_restriction_service import call_restriction_servi
 
 
 # ----------------------------------------------------------------------
-# F20: Redis Offline Fallback
+# F20: Redis Offline Fail-Closed Session Lock & Local Degraded Fallback
 # ----------------------------------------------------------------------
-def test_f20_redis_offline_fallback():
-    """F20: Verify ContextEngine gracefully falls back to local in-memory store when Redis is offline."""
+def test_f20_redis_offline_fallback(monkeypatch):
+    """
+    F20: When Redis is configured but offline/unavailable, ContextEngine session mutations
+    under session_lock must fail closed (raising SessionLockAcquisitionError without
+    unreplicated mutation), while WebSocket channels recover gracefully.
+    """
     t0 = time.perf_counter()
-    # Provide an invalid Redis port to test connection failure resilience
+    # Provide an unreachable Redis port while Redis IS configured
     offline_engine = ContextEngine(redis_url="redis://127.0.0.1:54321/0")
-    
-    # Must report standalone mode and redis offline
+
+    # Must report offline / degraded health status
+    assert offline_engine.conn_manager.is_configured is True
     assert offline_engine.is_redis_available is False
+    assert offline_engine.is_degraded is True
     health = offline_engine.get_health_status()
     assert health["mode"] == "standalone"
     assert health["redis_connected"] is False
+    assert health["is_degraded"] is True
 
     sid = f"f20_offline_session_{uuid.uuid4().hex[:8]}"
     ctx = offline_engine.get_or_create_context(sid, language="mr-IN")
     assert ctx.session_id == sid
+    baseline_version = ctx.version
+    baseline_turn_count = ctx.turn_count
 
-    # Process turn locally
-    turn = offline_engine.process_turn(sid, "मला सीबीएस ते नाशिक रोड जायचं आहे.", language="mr-IN")
+    # Active session_lock & process_turn MUST fail closed rather than falling back to local lock
+    with pytest.raises(SessionLockAcquisitionError):
+        with offline_engine.session_lock(sid, timeout=0.2):
+            pass
+
+    with pytest.raises(SessionLockAcquisitionError):
+        offline_engine.process_turn(sid, "मला सीबीएस ते नाशिक रोड जायचं आहे.", language="mr-IN")
+
+    # Session context must remain unchanged and NOT marked cluster-replicated
+    unchanged_ctx = offline_engine.get_context(sid)
+    assert unchanged_ctx is not None
+    assert unchanged_ctx.version == baseline_version
+    assert unchanged_ctx.turn_count == baseline_turn_count
+    assert unchanged_ctx.origin is None
+    assert unchanged_ctx.destination is None
+    assert unchanged_ctx.recent_turns == []
+    assert offline_engine.is_session_cluster_replicated(sid) is False
+
+    # Verify API/channel controlled degraded recovery when SessionLockAcquisitionError occurs
+    monkeypatch.setattr("backend.app.api.websocket_routes.context_engine", offline_engine)
+    client = TestClient(app)
+    with client.websocket_connect("/ws/conversation") as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "ready"
+        ws_sid = ready["session_id"]
+
+        ws.send_json({
+            "type": "text",
+            "text": "मला सीबीएस ते नाशिक रोड जायचं आहे.",
+            "language": "mr-IN",
+        })
+        frames = []
+        for _ in range(8):
+            msg = ws.receive_json()
+            frames.append(msg)
+            if msg.get("type") == "status" and msg.get("status") == "listening":
+                break
+
+        assert any(
+            f.get("type") == "error"
+            and f.get("code") == "SESSION_LOCK_UNAVAILABLE"
+            and "temporarily unavailable" in (f.get("message") or "")
+            for f in frames
+        )
+        assert frames[-1] == {"type": "status", "status": "listening"}
+
+        # Channel stays healthy and responsive after degraded recovery
+        ws.send_json({"type": "ping"})
+        pong = ws.receive_json()
+        assert pong == {"type": "pong"}
+
+    ws_ctx = offline_engine.get_context(ws_sid)
+    assert ws_ctx is None or (ws_ctx.origin is None and ws_ctx.destination is None and ws_ctx.turn_count == 0)
+
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    print(f"\n[F20 SUCCESS] Redis offline fail-closed lock & channel recovery verified in {elapsed_ms:.2f}ms")
+
+
+def test_f20b_redis_state_mapping_local_fallback_outside_active_lock(monkeypatch):
+    """
+    F20b: Preserves legitimate RedisStateMapping degraded local fallback outside an active
+    configured-Redis session lock, plus unconfigured standalone ContextEngine operation.
+    """
+    t0 = time.perf_counter()
+    bad_mgr = RedisConnectionManager(
+        redis_url="redis://127.0.0.1:54321/0",
+        socket_timeout=0.2,
+        socket_connect_timeout=0.2,
+    )
+    assert bad_mgr.is_configured is True
+    assert bad_mgr.is_available is False
+    assert bad_mgr.is_degraded is True
+
+    # 1. Unlocked RedisStateMapping falls back cleanly to local_unreplicated cache
+    mapping = RedisStateMapping(prefix="citylinc:f20_unlocked:", conn_manager=bad_mgr)
+    deg_sid = f"f20b_deg_{uuid.uuid4().hex[:8]}"
+    mapping[deg_sid] = SessionTransitContext(session_id=deg_sid, origin="CBS", destination="Nashik Road")
+    stored = mapping[deg_sid]
+    assert stored.origin == "CBS"
+    assert stored.destination == "Nashik Road"
+    assert stored.metadata.get("is_degraded") is True
+    assert stored.metadata.get("storage_mode") == "local_unreplicated"
+
+    # 2. Genuine standalone mode (REDIS_URL unset) continues to operate without Redis
+    monkeypatch.setattr(settings, "REDIS_URL", "")
+    standalone_engine = ContextEngine(redis_url="")
+    assert standalone_engine.conn_manager.is_configured is False
+    assert standalone_engine.is_redis_available is False
+
+    sid = f"f20b_standalone_{uuid.uuid4().hex[:8]}"
+    ctx = standalone_engine.get_or_create_context(sid, language="mr-IN")
+    assert ctx.session_id == sid
+    turn = standalone_engine.process_turn(sid, "मला सीबीएस ते नाशिक रोड जायचं आहे.", language="mr-IN")
     assert turn["intent"] == "route_search"
     assert len(turn["response_text"]) > 10
 
-    # 30-min caller memory test in offline mode
     phone = "+919822001122"
-    offline_engine.save_caller_memory(phone, sid)
-    assert phone in offline_engine.caller_memory
+    standalone_engine.save_caller_memory(phone, sid)
+    assert phone in standalone_engine.caller_memory
 
-    # Verification of persistence in standalone heap
-    retrieved_ctx = offline_engine.get_context(sid)
+    retrieved_ctx = standalone_engine.get_context(sid)
     assert retrieved_ctx is not None
     assert retrieved_ctx.origin is not None
     assert retrieved_ctx.destination is not None
 
-    offline_engine.clear_context(sid)
-    assert offline_engine.get_context(sid) is None
+    standalone_engine.clear_context(sid)
+    assert standalone_engine.get_context(sid) is None
 
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    print(f"\n[F20 SUCCESS] Redis offline fallback verified in {elapsed_ms:.2f}ms")
+    print(f"\n[F20b SUCCESS] Unlocked RedisStateMapping & unconfigured standalone fallback verified in {elapsed_ms:.2f}ms")
 
 
 # ----------------------------------------------------------------------

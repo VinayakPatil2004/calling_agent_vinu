@@ -21,6 +21,7 @@ from backend.app.services.conversation_context import (
     ContextEngine,
     SessionTransitContext,
     SessionDistributedLock,
+    SessionLockAcquisitionError,
     RedisConnectionManager
 )
 from backend.app.services.session_store import (
@@ -242,27 +243,46 @@ def test_structured_state_context_inheritance_invariants():
 @pytest.mark.skipif(not HAS_LIVE_REDIS, reason="Live Redis instance required for cross-worker test")
 def test_distributed_session_locking_concurrency():
     """
-    Validates Redis distributed locking (SET NX PX + Lua CAS release)
-    preventing race conditions across concurrent workers.
+    Validates Redis distributed locking (SET NX PX + Lua CAS release + fail-closed contention)
+    across independent ContextEngine workers on separate OS threads.
     """
     sid = f"lock_test_{uuid.uuid4().hex[:6]}"
     engine1 = ContextEngine(redis_url=REDIS_TEST_URL)
     engine2 = ContextEngine(redis_url=REDIS_TEST_URL)
 
-    lock1 = engine1.session_lock(sid, timeout=2.0)
-    lock2 = engine2.session_lock(sid, timeout=0.2)
+    held = threading.Event()
+    release = threading.Event()
+    worker2_entered = 0
+    worker2_errors = []
 
-    # Acquire lock1
-    with lock1:
-        assert lock1.acquired_redis is True
+    def worker1():
+        with engine1.session_lock(sid, timeout=2.0) as lock1:
+            assert lock1.acquired_redis is True
+            held.set()
+            assert release.wait(timeout=3.0)
 
-        # engine2 attempting to acquire with small timeout should encounter contention
-        with lock2:
-            assert lock2.acquired_redis is False
+    def worker2():
+        nonlocal worker2_entered
+        assert held.wait(timeout=3.0)
+        try:
+            with engine2.session_lock(sid, timeout=0.2):
+                worker2_entered += 1
+        except SessionLockAcquisitionError as exc:
+            worker2_errors.append(exc)
+
+    t1 = threading.Thread(target=worker1)
+    t2 = threading.Thread(target=worker2)
+    t1.start()
+    t2.start()
+    t2.join(timeout=3.0)
+    release.set()
+    t1.join(timeout=3.0)
+
+    assert len(worker2_errors) == 1
+    assert worker2_entered == 0
 
     # After lock1 releases, engine2 should acquire successfully
-    lock2_retry = engine2.session_lock(sid, timeout=1.0)
-    with lock2_retry:
+    with engine2.session_lock(sid, timeout=1.0) as lock2_retry:
         assert lock2_retry.acquired_redis is True
 
 

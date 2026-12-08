@@ -641,7 +641,130 @@ class CallStorageEngine:
                 ON admin_login_rate_limits (locked_until);
                 """)
 
-                # Safe non-destructive additive migrations for all 8 new admin tables
+                # 17. Pass Centers (Bus Pass Appointment Centers - Phase 1)
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS pass_centers (
+                    center_id TEXT PRIMARY KEY,
+                    code TEXT UNIQUE NOT NULL,
+                    name TEXT NOT NULL,
+                    address TEXT NOT NULL,
+                    contact_masked TEXT,
+                    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+                    open_time TEXT NOT NULL,
+                    close_time TEXT NOT NULL,
+                    working_days_json TEXT NOT NULL DEFAULT '[0,1,2,3,4,5]',
+                    slot_duration_minutes INTEGER NOT NULL CHECK (slot_duration_minutes > 0),
+                    default_slot_capacity INTEGER NOT NULL CHECK (default_slot_capacity > 0),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_centers_active
+                ON pass_centers (is_active, code);
+                """)
+
+                # 18. Pass Slots (Slot Inventory & Capacity Rules - Phase 1)
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS pass_slots (
+                    slot_id TEXT PRIMARY KEY,
+                    center_id TEXT NOT NULL REFERENCES pass_centers(center_id) ON DELETE RESTRICT,
+                    slot_date TEXT NOT NULL,
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    capacity INTEGER NOT NULL CHECK (capacity > 0),
+                    is_blocked INTEGER NOT NULL DEFAULT 0 CHECK (is_blocked IN (0, 1)),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE (center_id, slot_date, start_time)
+                );
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_slots_center_date
+                ON pass_slots (center_id, slot_date, start_time);
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_slots_availability
+                ON pass_slots (slot_date, is_blocked, center_id);
+                """)
+
+                # 19. Pass Bookings (Centralized Appointment Records - Phase 1)
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS pass_bookings (
+                    booking_id TEXT PRIMARY KEY,
+                    booking_ref TEXT UNIQUE NOT NULL,
+                    idempotency_key TEXT UNIQUE NOT NULL,
+                    center_id TEXT NOT NULL REFERENCES pass_centers(center_id) ON DELETE RESTRICT,
+                    slot_id TEXT NOT NULL REFERENCES pass_slots(slot_id) ON DELETE RESTRICT,
+                    call_id TEXT,
+                    source_channel TEXT NOT NULL,
+                    pass_category TEXT NOT NULL,
+                    applicant_name TEXT NOT NULL,
+                    phone_hash TEXT NOT NULL,
+                    phone_masked TEXT NOT NULL,
+                    phone_verified INTEGER NOT NULL DEFAULT 0 CHECK (phone_verified IN (0, 1)),
+                    language TEXT NOT NULL DEFAULT 'mr-IN',
+                    status TEXT NOT NULL CHECK (
+                        status IN ('HOLD', 'CONFIRMED', 'CHECKED_IN', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'EXPIRED')
+                    ),
+                    hold_expires_at TEXT,
+                    created_by_user_id TEXT,
+                    notes TEXT,
+                    cancellation_reason TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    confirmed_at TEXT,
+                    completed_at TEXT,
+                    cancelled_at TEXT
+                );
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_bookings_slot_status
+                ON pass_bookings (slot_id, status, hold_expires_at);
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_bookings_center_status
+                ON pass_bookings (center_id, status, created_at DESC);
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_bookings_phone_status
+                ON pass_bookings (phone_hash, status);
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_bookings_created_at
+                ON pass_bookings (created_at DESC);
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_bookings_hold_expiry
+                ON pass_bookings (status, hold_expires_at);
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_bookings_call_id
+                ON pass_bookings (call_id);
+                """)
+
+                # 20. Pass Booking History (Immutable Lifecycle Audit Trail - Phase 1)
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS pass_booking_history (
+                    history_id TEXT PRIMARY KEY,
+                    booking_id TEXT NOT NULL REFERENCES pass_bookings(booking_id) ON DELETE CASCADE,
+                    from_status TEXT,
+                    to_status TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor_type TEXT NOT NULL,
+                    actor_user_id TEXT,
+                    actor_username TEXT,
+                    notes TEXT,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+                """)
+                conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_pass_booking_history_booking
+                ON pass_booking_history (booking_id, created_at ASC);
+                """)
+
+                # Safe non-destructive additive migrations for all admin & booking tables
                 admin_table_migrations = {
                     "admin_users": [
                         ("email", "TEXT"),
@@ -706,6 +829,33 @@ class CallStorageEngine:
                         ("ip_address", "TEXT"),
                         ("correlation_id", "TEXT"),
                         ("details_json", "TEXT NOT NULL DEFAULT '{}'"),
+                    ],
+                    "pass_centers": [
+                        ("contact_masked", "TEXT"),
+                        ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+                        ("working_days_json", "TEXT NOT NULL DEFAULT '[0,1,2,3,4,5]'"),
+                    ],
+                    "pass_slots": [
+                        ("is_blocked", "INTEGER NOT NULL DEFAULT 0"),
+                    ],
+                    "pass_bookings": [
+                        ("call_id", "TEXT"),
+                        ("phone_verified", "INTEGER NOT NULL DEFAULT 0"),
+                        ("language", "TEXT NOT NULL DEFAULT 'mr-IN'"),
+                        ("hold_expires_at", "TEXT"),
+                        ("created_by_user_id", "TEXT"),
+                        ("notes", "TEXT"),
+                        ("cancellation_reason", "TEXT"),
+                        ("confirmed_at", "TEXT"),
+                        ("completed_at", "TEXT"),
+                        ("cancelled_at", "TEXT"),
+                    ],
+                    "pass_booking_history": [
+                        ("from_status", "TEXT"),
+                        ("actor_user_id", "TEXT"),
+                        ("actor_username", "TEXT"),
+                        ("notes", "TEXT"),
+                        ("metadata_json", "TEXT NOT NULL DEFAULT '{}'"),
                     ],
                 }
                 for tbl_name, col_defs in admin_table_migrations.items():

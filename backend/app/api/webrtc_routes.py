@@ -43,7 +43,7 @@ from backend.app.integrations.sarvam.stt import stt_client
 from backend.app.integrations.sarvam.tts import tts_client
 from backend.app.integrations.llm.client import llm_client
 from backend.app.services.webrtc_media import CityLincAudioTrack, InboundAudioReceiver
-from backend.app.services.conversation_context import context_engine
+from backend.app.services.conversation_context import SessionLockAcquisitionError, context_engine
 from backend.app.services.number_formatter import format_text_for_speech
 from backend.app.services.transit_tools import clean_text_for_voice
 from backend.app.services.session_store import (
@@ -54,6 +54,7 @@ from backend.app.services.session_store import (
 )
 from backend.app.services.call_restriction_service import WEB_DAILY_LIMIT_EXCEEDED_MESSAGE_MR
 from backend.app.services.voice_complaints import apply_voice_complaint_result, maybe_create_voice_complaint
+from backend.app.services.voice_bookings import apply_voice_booking_result, maybe_commit_voice_booking
 from backend.app.services.live_debug_recorder import live_inspector
 from backend.app.database.call_storage import call_storage
 
@@ -83,6 +84,12 @@ _SESSION_CONFLICT_DC_PAYLOAD = {
     "type": "error",
     "code": "SESSION_CONFLICT",
     "message": "Session state conflict; please retry.",
+}
+
+_SESSION_LOCK_UNAVAILABLE_DC_PAYLOAD = {
+    "type": "error",
+    "code": "SESSION_LOCK_UNAVAILABLE",
+    "message": "Session busy or temporarily unavailable; please retry.",
 }
 
 
@@ -185,6 +192,13 @@ def _emit_session_store_unavailable(meta: Dict[str, Any], recover_status: Option
 def _emit_session_conflict(meta: Dict[str, Any], recover_status: Optional[str] = "listening") -> None:
     """Emits structured CAS conflict error and clears pending UI status."""
     _send_dc_message_safe(meta, dict(_SESSION_CONFLICT_DC_PAYLOAD))
+    if recover_status:
+        _send_dc_message_safe(meta, {"type": "status", "status": recover_status})
+
+
+def _emit_session_lock_unavailable(meta: Dict[str, Any], recover_status: Optional[str] = "listening") -> None:
+    """Emits structured lock-unavailability error and restores listening UI status."""
+    _send_dc_message_safe(meta, dict(_SESSION_LOCK_UNAVAILABLE_DC_PAYLOAD))
     if recover_status:
         _send_dc_message_safe(meta, {"type": "status", "status": recover_status})
 
@@ -541,7 +555,12 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         })
         nlu_start = time.perf_counter()
         active_lang = connection_meta["session"].current_language
-        ctx_response = context_engine.process_turn(session_id, normalized_query, language=active_lang)
+        try:
+            ctx_response = context_engine.process_turn(session_id, normalized_query, language=active_lang)
+        except SessionLockAcquisitionError:
+            logger.error(f"WebRTC turn aborted for session {session_id}: session lock unavailable.")
+            _emit_session_lock_unavailable(connection_meta, recover_status="listening")
+            return
         if ctx_response.get("intent") == "ambient_noise" or ctx_response.get("ignore_playback"):
             logger.info(f"WebRTC: Silently ignoring ambient chatter: '{normalized_query}'")
             _send_dc_message({
@@ -586,6 +605,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         handled_deterministically = ctx_response.get("handled_deterministically", True)
 
         # Step C: Tier 2 Hybrid LLM with Transit Tools if required (lock released across network I/O)
+        llm_reply_ok = False
         if not handled_deterministically:
             _send_dc_message({
                 "type": "status",
@@ -600,6 +620,7 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
                 if llm_out and llm_out.strip():
                     response_text = clean_text_for_voice(llm_out)
                     spoken_text = format_text_for_speech(response_text, lang=active_lang)
+                    llm_reply_ok = True
             except Exception as e:
                 logger.error(f"WebRTC LLM tool calling failed: {e}")
 
@@ -621,6 +642,28 @@ async def handle_webrtc_offer(offer_req: WebRTCOfferRequest, request: Request):
         response_text, spoken_text = apply_voice_complaint_result(
             response_text, spoken_text, cmp_res, active_lang, format_text_for_speech
         )
+        booking_res = maybe_commit_voice_booking(
+            call_id=session_id,
+            ctx_session=context_engine.get_context(session_id),
+            caller_phone=None,
+            language=active_lang,
+            channel="webrtc_voice",
+        )
+        response_text, spoken_text = apply_voice_booking_result(
+            response_text, spoken_text, booking_res, active_lang, format_text_for_speech
+        )
+
+        if not handled_deterministically and llm_reply_ok and response_text and str(response_text).strip():
+            try:
+                context_engine.record_assistant_response(
+                    session_id=session_id,
+                    response_text=response_text,
+                    expected_turn_id=ctx_response.get("turn_id"),
+                    intent=ctx_response.get("intent"),
+                    response_source="llm_client",
+                )
+            except SessionLockAcquisitionError as lock_err:
+                logger.warning(f"WebRTC skipped final LLM context persistence for {session_id}: {lock_err}")
 
         nlu_latency_ms = (time.perf_counter() - nlu_start) * 1000
 
