@@ -20,6 +20,7 @@ from backend.app.core.admin_auth import (
     require_roles,
     sanitize_csv_row,
 )
+from backend.app.core.metrics import runtime_metrics
 from backend.app.services.pass_booking_service import (
     BookingDomainError,
     PASS_CATEGORIES,
@@ -407,7 +408,8 @@ async def stream_booking_events(
     """
     Authenticated Server-Sent Events (SSE) stream for live booking & slot updates.
     Uses Authorization: Bearer JWT (no tokens in query string).
-    Note: Single-worker in-process broadcast; multi-worker deployments should bridge via Redis Pub/Sub.
+    Multi-worker fanout bridges events via Redis Pub/Sub channel `citylinc:booking_events:v1`
+    with automatic local fallback and frontend polling when Redis is unavailable.
     """
     loop = asyncio.get_running_loop()
     queue = pass_booking_service.event_broker.subscribe(loop)
@@ -434,6 +436,11 @@ async def stream_booking_events(
                     yield f"event: {ev}\ndata: {data_str}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            runtime_metrics.inc_booking_sse_delivery_failure()
+            raise
         finally:
             pass_booking_service.event_broker.unsubscribe(loop, queue)
 

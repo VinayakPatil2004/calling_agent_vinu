@@ -29,6 +29,13 @@ from backend.app.services.phone_normalizer import (
     normalize_mobile_number,
 )
 from backend.app.services.timezone_utils import IST, get_ist_business_date, get_ist_now, get_utc_now
+from backend.app.services.booking_event_broker import (
+    BOOKING_EVENTS_CHANNEL,
+    BOOKING_EVENT_SCHEMA_VERSION,
+    BookingEventBroker,
+    build_booking_event_envelope,
+    sanitize_booking_event_payload,
+)
 
 logger = logging.getLogger("citylinc.pass_booking")
 
@@ -372,57 +379,10 @@ def _format_history_row(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 # =============================================================================
-# In-Process Real-Time Event Broadcaster (Single-Worker SSE Fanout)
+# Cross-Worker Real-Time Event Broadcaster (Redis Pub/Sub + Local SSE Fanout)
 # =============================================================================
-
-class BookingEventBroker:
-    """
-    Lightweight thread-safe pub/sub broker for single-worker Admin SSE updates.
-    Note: Multi-worker deployments should bridge events through Redis Pub/Sub.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._subscribers: Set[Tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = set()
-
-    def subscribe(self, loop: asyncio.AbstractEventLoop) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=100)
-        with self._lock:
-            self._subscribers.add((loop, q))
-        return q
-
-    def unsubscribe(self, loop: asyncio.AbstractEventLoop, q: asyncio.Queue) -> None:
-        with self._lock:
-            self._subscribers.discard((loop, q))
-
-    def publish(self, event_type: str, payload: Dict[str, Any]) -> None:
-        message = {
-            "event": event_type,
-            "data": payload,
-            "published_at": get_utc_now().isoformat(),
-        }
-        with self._lock:
-            subs = list(self._subscribers)
-        for loop, q in subs:
-            if loop.is_closed():
-                self.unsubscribe(loop, q)
-                continue
-            try:
-                loop.call_soon_threadsafe(self._safe_put, q, message)
-            except Exception:
-                pass
-
-    @staticmethod
-    def _safe_put(q: asyncio.Queue, message: Dict[str, Any]) -> None:
-        if q.full():
-            try:
-                q.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-        try:
-            q.put_nowait(message)
-        except asyncio.QueueFull:
-            pass
+# BookingEventBroker is defined in backend.app.services.booking_event_broker and
+# re-exported here for backwards compatibility with existing callers/tests.
 
 
 # =============================================================================

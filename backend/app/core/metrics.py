@@ -26,6 +26,11 @@ class RuntimeMetricsRegistry:
         self._session_lock_failures_total: int = 0
         self._sqlite_busy_retries_total: int = 0
         self._redis_connection_errors_total: int = 0
+        self._booking_events_published_total: int = 0
+        self._booking_events_received_total: int = 0
+        self._booking_event_publish_failures_total: int = 0
+        self._booking_subscriber_reconnects_total: int = 0
+        self._booking_sse_delivery_failures_total: int = 0
 
     def observe_turn(self, duration_ms: float) -> None:
         safe_ms = max(0.0, float(duration_ms))
@@ -49,6 +54,26 @@ class RuntimeMetricsRegistry:
         with self._lock:
             self._redis_connection_errors_total += 1
 
+    def inc_booking_event_published(self) -> None:
+        with self._lock:
+            self._booking_events_published_total += 1
+
+    def inc_booking_event_received(self) -> None:
+        with self._lock:
+            self._booking_events_received_total += 1
+
+    def inc_booking_event_publish_failure(self) -> None:
+        with self._lock:
+            self._booking_event_publish_failures_total += 1
+
+    def inc_booking_subscriber_reconnect(self) -> None:
+        with self._lock:
+            self._booking_subscriber_reconnects_total += 1
+
+    def inc_booking_sse_delivery_failure(self) -> None:
+        with self._lock:
+            self._booking_sse_delivery_failures_total += 1
+
     def snapshot(self) -> Dict[str, object]:
         with self._lock:
             return {
@@ -59,6 +84,11 @@ class RuntimeMetricsRegistry:
                 "session_lock_failures_total": self._session_lock_failures_total,
                 "sqlite_busy_retries_total": self._sqlite_busy_retries_total,
                 "redis_connection_errors_total": self._redis_connection_errors_total,
+                "booking_events_published_total": self._booking_events_published_total,
+                "booking_events_received_total": self._booking_events_received_total,
+                "booking_event_publish_failures_total": self._booking_event_publish_failures_total,
+                "booking_subscriber_reconnects_total": self._booking_subscriber_reconnects_total,
+                "booking_sse_delivery_failures_total": self._booking_sse_delivery_failures_total,
             }
 
     def reset_for_tests(self) -> None:
@@ -70,6 +100,11 @@ class RuntimeMetricsRegistry:
             self._session_lock_failures_total = 0
             self._sqlite_busy_retries_total = 0
             self._redis_connection_errors_total = 0
+            self._booking_events_published_total = 0
+            self._booking_events_received_total = 0
+            self._booking_event_publish_failures_total = 0
+            self._booking_subscriber_reconnects_total = 0
+            self._booking_sse_delivery_failures_total = 0
 
 
 runtime_metrics = RuntimeMetricsRegistry()

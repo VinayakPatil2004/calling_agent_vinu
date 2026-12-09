@@ -131,6 +131,7 @@ from backend.app.api.webrtc_routes import router as webrtc_router
 from backend.app.services.citylinc_knowledge import knowledge_service
 from backend.app.services.call_restriction_service import call_restriction_service
 from backend.app.services.policy_broadcast import policy_broadcast_service
+from backend.app.services.pass_booking_service import pass_booking_service
 from backend.app.services.session_store import session_janitor
 
 @asynccontextmanager
@@ -171,6 +172,17 @@ async def lifespan(app: FastAPI):
         session_janitor.start()
     except Exception as jan_err:
         logger.error(f"[Startup] Failed to start SessionJanitor: {jan_err}", exc_info=True)
+    try:
+        await pass_booking_service.event_broker.start()
+        if pass_booking_service.event_broker.is_redis_configured:
+            sub_ready = await pass_booking_service.event_broker.wait_until_initial_attempt(timeout=1.5)
+            if not sub_ready:
+                logger.warning(
+                    "[Startup] BookingEventBroker Redis Pub/Sub subscription not yet ready; "
+                    "continuing startup with automatic reconnect and local SSE fallback."
+                )
+    except Exception as bk_err:
+        logger.warning(f"[Startup] BookingEventBroker start degraded: {bk_err}")
 
     logger.info("=" * 60)
     try:
@@ -192,6 +204,10 @@ async def lifespan(app: FastAPI):
             await policy_broadcast_service.stop()
         except Exception as pb_stop_err:
             logger.warning(f"[Shutdown] Error stopping policy broadcast service: {pb_stop_err}")
+        try:
+            await pass_booking_service.event_broker.stop()
+        except Exception as bk_stop_err:
+            logger.warning(f"[Shutdown] Error stopping booking event broker: {bk_stop_err}")
         logger.info(f"Shutting down {settings.PROJECT_NAME}")
 
 app = FastAPI(
@@ -584,6 +600,26 @@ async def prometheus_metrics():
         "# HELP citylinc_redis_connection_errors_total Observed Redis connection/operation failures",
         "# TYPE citylinc_redis_connection_errors_total counter",
         f"citylinc_redis_connection_errors_total {snap['redis_connection_errors_total']}",
+        "",
+        "# HELP citylinc_booking_events_published_total Bus pass booking events published to Redis Pub/Sub by this worker",
+        "# TYPE citylinc_booking_events_published_total counter",
+        f"citylinc_booking_events_published_total {snap['booking_events_published_total']}",
+        "",
+        "# HELP citylinc_booking_events_received_total Bus pass booking events received via Redis Pub/Sub by this worker",
+        "# TYPE citylinc_booking_events_received_total counter",
+        f"citylinc_booking_events_received_total {snap['booking_events_received_total']}",
+        "",
+        "# HELP citylinc_booking_event_publish_failures_total Bus pass booking event Redis Pub/Sub publish failures",
+        "# TYPE citylinc_booking_event_publish_failures_total counter",
+        f"citylinc_booking_event_publish_failures_total {snap['booking_event_publish_failures_total']}",
+        "",
+        "# HELP citylinc_booking_subscriber_reconnects_total Bus pass booking event Redis Pub/Sub subscriber reconnect attempts",
+        "# TYPE citylinc_booking_subscriber_reconnects_total counter",
+        f"citylinc_booking_subscriber_reconnects_total {snap['booking_subscriber_reconnects_total']}",
+        "",
+        "# HELP citylinc_booking_sse_delivery_failures_total Bus pass booking local SSE queue or stream delivery failures",
+        "# TYPE citylinc_booking_sse_delivery_failures_total counter",
+        f"citylinc_booking_sse_delivery_failures_total {snap['booking_sse_delivery_failures_total']}",
         "",
         "# HELP citylinc_sqlite_healthy SQLite database connectivity check (1=healthy, 0=error)",
         "# TYPE citylinc_sqlite_healthy gauge",
