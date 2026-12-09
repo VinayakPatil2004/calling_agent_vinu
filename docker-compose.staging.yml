@@ -2,51 +2,92 @@ services:
   citylinc-redis:
     image: redis:7-alpine
     container_name: citylinc-staging-redis
-    # Security: Zero host port exposure. Redis is accessible strictly over internal Docker network.
-    command: redis-server --requirepass "${REDIS_PASSWORD:?REDIS_PASSWORD environment variable must be set}" --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction
+    # Security: Zero host port exposure. Redis is accessible strictly over the isolated staging network.
+    command: >
+      redis-server
+      --requirepass "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env.staging}"
+      --appendonly yes
+      --maxmemory 512mb
+      --maxmemory-policy noeviction
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 5
     volumes:
       - redis_staging_data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 768M
     restart: unless-stopped
     networks:
-      - citylinc-network
+      - citylinc-staging-net
 
   citylinc-backend:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.prod
+    image: ${STAGING_IMAGE:-citylinc:staging-final-d01d623}
     container_name: citylinc-staging-backend
-    ports:
-      - "8000:8000"
+    env_file:
+      - path: .env.staging
+        required: false
     environment:
       - ENVIRONMENT=staging
       - SESSION_STORE_BACKEND=redis
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@citylinc-redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env.staging}@citylinc-redis:6379/0
       - CALL_RECORDS_DB_PATH=${CALL_RECORDS_DB_PATH:-/app/data/sqlite/call_records.db}
-      - ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000
-      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1,citylinc-staging-backend}
-      - POLICY_ADMIN_API_KEY=${POLICY_ADMIN_API_KEY:?POLICY_ADMIN_API_KEY environment variable must be set}
-      - ADMIN_JWT_SECRET=${ADMIN_JWT_SECRET:?ADMIN_JWT_SECRET environment variable must be set}
+      - SQLITE_REQUIRE_EXISTING_DB=${SQLITE_REQUIRE_EXISTING_DB:-false}
+      - DATABASE_URL=
+      # Initial staging runs single-worker because BookingEventBroker SSE fan-out is process-local.
+      - UVICORN_WORKERS=1
+      - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      - ADMIN_TRUSTED_PROXY_IPS=${ADMIN_TRUSTED_PROXY_IPS:-127.0.0.1}
+      - WEBHOOK_AUTH_REQUIRED=${WEBHOOK_AUTH_REQUIRED:-true}
+      - VOICELINK_AUTH_TOKEN=${VOICELINK_AUTH_TOKEN:?VOICELINK_AUTH_TOKEN must be set in .env.staging}
+      - POLICY_ADMIN_API_KEY=${POLICY_ADMIN_API_KEY:?POLICY_ADMIN_API_KEY must be set in .env.staging}
+      - ADMIN_JWT_SECRET=${ADMIN_JWT_SECRET:?ADMIN_JWT_SECRET must be set in .env.staging}
+      - ADMIN_BOOTSTRAP_ENABLED=${ADMIN_BOOTSTRAP_ENABLED:-true}
+      - ADMIN_BOOTSTRAP_PASSWORD=${ADMIN_BOOTSTRAP_PASSWORD:-}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?ALLOWED_ORIGINS must be set in .env.staging}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:?ALLOWED_HOSTS must be set in .env.staging}
+      - PASS_BOOKING_ENABLED=${PASS_BOOKING_ENABLED:-false}
       - SARVAM_API_KEY=${SARVAM_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    ports:
+      # Bound strictly to loopback; external HTTPS/WSS traffic enters via host Nginx + TLS
+      - "127.0.0.1:${STAGING_BIND_PORT:-8000}:8000"
     depends_on:
       citylinc-redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     volumes:
       - sqlite_staging_data:/app/data/sqlite
-    command: ["python", "-m", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+      - tts_staging_cache:/app/data/tts_cache
+      - audio_staging_cache:/app/backend/app/static/audio_cache
+      - app_staging_logs:/app/logs
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2048M
     restart: unless-stopped
     networks:
-      - citylinc-network
+      - citylinc-staging-net
 
 networks:
-  citylinc-network:
+  citylinc-staging-net:
     driver: bridge
 
 volumes:
   redis_staging_data:
   sqlite_staging_data:
+  tts_staging_cache:
+  audio_staging_cache:
+  app_staging_logs:

@@ -219,7 +219,7 @@ class Settings:
     WEBHOOK_AUTH_REQUIRED: bool = (
         os.getenv("WEBHOOK_AUTH_REQUIRED", "").strip().lower() in ("true", "1", "yes")
         if os.getenv("WEBHOOK_AUTH_REQUIRED", "").strip()
-        else (os.getenv("ENVIRONMENT", "development").strip().lower() == "production")
+        else (os.getenv("ENVIRONMENT", "development").strip().lower() in ("production", "staging"))
     )
     WEBHOOK_QUERY_TOKEN_ENABLED: bool = (
         os.getenv("WEBHOOK_QUERY_TOKEN_ENABLED", "").strip().lower() in ("true", "1", "yes")
@@ -316,6 +316,11 @@ class Settings:
     PILOT_DID: str = os.getenv("PILOT_DID", "02532990001").strip()
     PILOT_MAX_CONCURRENCY: int = int(os.getenv("PILOT_MAX_CONCURRENCY", "2"))
     PILOT_WHITELIST: str = os.getenv("PILOT_WHITELIST", "").strip()
+
+    # Bus Pass Booking Feature Kill Switch (server-side authoritative gate, default disabled)
+    PASS_BOOKING_ENABLED: bool = (
+        os.getenv("PASS_BOOKING_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+    )
 
     @property
     def effective_voicelink_auth_token(self) -> str:

@@ -3,8 +3,35 @@ import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 import path from 'node:path';
 
+import fs from 'node:fs';
+
+function normalizeIndexHtmlLf() {
+  let outDir = '';
+  return {
+    name: 'normalize-index-html-lf',
+    enforce: 'post',
+    configResolved(cfg) {
+      outDir = cfg.build.outDir;
+    },
+    generateBundle(_opts, bundle) {
+      const htmlAsset = bundle['index.html'];
+      if (htmlAsset && htmlAsset.type === 'asset') {
+        htmlAsset.source = String(htmlAsset.source).replace(/\r\n/g, '\n');
+      }
+    },
+    writeBundle() {
+      if (!outDir) return;
+      const outHtml = path.resolve(outDir, 'index.html');
+      if (fs.existsSync(outHtml)) {
+        const raw = fs.readFileSync(outHtml, 'utf8');
+        fs.writeFileSync(outHtml, raw.replace(/\r\n/g, '\n'), 'utf8');
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), normalizeIndexHtmlLf()],
   base: '/admin/',
   resolve: {
     alias: {

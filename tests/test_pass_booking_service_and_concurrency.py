@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.app.core.config import settings
 from backend.app.database.call_storage import CallStorageEngine
 from backend.app.services.pass_booking_service import (
     BookingNotFoundError,
@@ -45,6 +46,12 @@ from backend.app.services.timezone_utils import IST, get_ist_business_date, get_
 def _future_date_str(days_ahead: int = 2) -> str:
     base = date.fromisoformat(get_ist_business_date())
     return (base + timedelta(days=days_ahead)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _enable_booking_feature_for_service_suite(monkeypatch):
+    """Enable PASS_BOOKING_ENABLED inside Phase 1 service functional suite; kill-switch tests live separately."""
+    monkeypatch.setattr(settings, "PASS_BOOKING_ENABLED", True)
 
 
 @pytest.fixture

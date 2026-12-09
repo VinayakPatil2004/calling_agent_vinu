@@ -75,6 +75,12 @@ def _await_media_packet(ws) -> None:
             return
 
 
+@pytest.fixture(autouse=True)
+def _enable_booking_feature_for_voice_suite(monkeypatch):
+    """Enable PASS_BOOKING_ENABLED inside Phase 2 voice functional suite; kill-switch tests live separately."""
+    monkeypatch.setattr(settings, "PASS_BOOKING_ENABLED", True)
+
+
 @pytest.fixture
 def isolated_voice_booking_env(tmp_path: Path):
     """Isolated SQLite storage + booking service + ContextEngine (never touches prod or real local DB)."""

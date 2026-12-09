@@ -194,6 +194,26 @@ class SessionTransitContext(BaseModel):
         return self
 
 
+def _redact_redis_url(redis_url: str) -> str:
+    """Masks embedded password credentials in Redis URLs before logging or health reporting."""
+    raw = (redis_url or "").strip()
+    if not raw or "@" not in raw:
+        return raw
+    try:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(raw)
+        if parsed.password is not None:
+            host = parsed.hostname or ""
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            port = f":{parsed.port}" if parsed.port else ""
+            user_part = f"{parsed.username}:***" if parsed.username else ":***"
+            return f"{parsed.scheme}://{user_part}@{host}{port}{parsed.path or ''}"
+    except Exception:
+        pass
+    return "<redacted-redis-url>"
+
+
 class RedisConnectionManager:
     """
     Manages robust connection pooling, exponential backoff reconnects,
@@ -269,7 +289,9 @@ class RedisConnectionManager:
                 self.degraded_since = None
                 self.consecutive_failures = 0
                 self.current_backoff = self.backoff_base
-                logger.info(f"[RedisConnManager] Connected to Redis pool (max_connections={self.max_connections}) at {self.redis_url}")
+                logger.info(
+                    f"[RedisConnManager] Connected to Redis pool (max_connections={self.max_connections}) at {_redact_redis_url(self.redis_url)}"
+                )
                 return True
             except Exception as ex:
                 self.last_error = str(ex)
@@ -278,6 +300,8 @@ class RedisConnectionManager:
                 self.degraded_since = time.time()
                 self.consecutive_failures += 1
                 self.last_attempt_time = time.time()
+                from backend.app.core.metrics import runtime_metrics
+                runtime_metrics.inc_redis_connection_error()
                 logger.warning(f"[RedisConnManager] Initial Redis connection failed ({ex}). Cluster state DEGRADED.")
                 return False
 
@@ -303,18 +327,25 @@ class RedisConnectionManager:
                             self.degraded_since = None
                             self.consecutive_failures = 0
                             self.current_backoff = self.backoff_base
-                            logger.info(f"[RedisConnManager] Redis connection restored at {self.redis_url}. Degraded state CLEARED.")
+                            logger.info(
+                                f"[RedisConnManager] Redis connection restored at {_redact_redis_url(self.redis_url)}. Degraded state CLEARED."
+                            )
                             return self.client
                     except Exception as ex:
                         self.consecutive_failures += 1
                         self.last_error = str(ex)
                         self.current_backoff = min(self.current_backoff * self.backoff_factor, self.backoff_max)
+                        from backend.app.core.metrics import runtime_metrics
+                        runtime_metrics.inc_redis_connection_error()
                         logger.debug(f"[RedisConnManager] Redis probe failed ({ex}). Next retry in {self.current_backoff:.1f}s")
                 return None
 
             return self.client
 
     def record_failure(self, error: Exception) -> None:
+        from backend.app.core.metrics import runtime_metrics
+
+        runtime_metrics.inc_redis_connection_error()
         with self._lock:
             self.failed_operations += 1
             self.total_operations += 1
@@ -819,6 +850,9 @@ class SessionDistributedLock:
         return True
 
     def _mark_ownership_lost(self, reason: str) -> None:
+        from backend.app.core.metrics import runtime_metrics
+
+        runtime_metrics.inc_session_lock_failure()
         with self._state_lock:
             self._ownership_lost = True
             self._ownership_reason = reason
@@ -972,7 +1006,11 @@ class SessionDistributedLock:
 
             _register_active_session_lock(self)
             return self
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, SessionLockAcquisitionError):
+                from backend.app.core.metrics import runtime_metrics
+
+                runtime_metrics.inc_session_lock_failure()
             _unregister_active_session_lock(self)
             self._stop_lease_renewer()
             if self.acquired_redis:
@@ -1089,7 +1127,7 @@ class ContextEngine:
             "is_degraded": self.is_degraded,
             "degraded_since": self.conn_manager.degraded_since,
             "consecutive_failures": self.conn_manager.consecutive_failures,
-            "redis_url": self.redis_url if self.is_redis_available else None,
+            "redis_url": _redact_redis_url(self.redis_url) if self.is_redis_available else None,
             "active_sessions_count": len(self.sessions),
             "cached_callers_count": len(self.caller_memory),
             "approved_corrections_count": len(self.semantic_corrections),
@@ -2521,6 +2559,9 @@ class ContextEngine:
         Updates ctx.last_response_text for finalized deterministic replies; defers LLM-handled
         turn persistence until record_assistant_response() commits the actual model output.
         """
+        from backend.app.core.metrics import runtime_metrics
+
+        t0 = time.perf_counter()
         with self.session_lock(session_id) as lock:
             pre_ctx = self.get_context(session_id)
             pre_snapshot = pre_ctx.model_copy(deep=True) if pre_ctx is not None else None
@@ -2562,6 +2603,7 @@ class ContextEngine:
                             })
                             ctx.recent_turns = ctx.recent_turns[-6:]
                     self.save_context(ctx)
+                runtime_metrics.observe_turn((time.perf_counter() - t0) * 1000.0)
                 return res
             except SessionLockAcquisitionError:
                 self._restore_local_snapshot(session_id, pre_snapshot)

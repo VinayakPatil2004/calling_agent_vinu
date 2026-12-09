@@ -1,0 +1,2 @@
+# Enforce LF endings for generated tracked Admin SPA HTML so Windows builds match Git index cleanly
+backend/app/static/admin/index.html text eol=lf

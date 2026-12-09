@@ -189,6 +189,8 @@ class CallStorageEngine:
                         pass
                 msg = str(exc).lower()
                 if ("locked" in msg or "busy" in msg) and attempt < 11:
+                    from backend.app.core.metrics import runtime_metrics
+                    runtime_metrics.inc_sqlite_busy_retry()
                     last_exc = exc
                     time.sleep(0.05 + random.uniform(0.01, 0.08) * (attempt + 1))
                     continue
@@ -224,6 +226,8 @@ class CallStorageEngine:
                 except sqlite3.OperationalError as exc:
                     msg = str(exc).lower()
                     if ("locked" in msg or "busy" in msg) and attempt < 11:
+                        from backend.app.core.metrics import runtime_metrics
+                        runtime_metrics.inc_sqlite_busy_retry()
                         last_exc = exc
                         time.sleep(0.05 + random.uniform(0.01, 0.08) * (attempt + 1))
                         continue

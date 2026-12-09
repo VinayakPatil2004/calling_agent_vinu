@@ -44,7 +44,20 @@ def _enforce_startup_security_gates():
                 "Configure a strong, random key (>= 16 characters) without dummy placeholders in secret store."
             )
 
-    if settings.ENVIRONMENT == "production" and settings.WEBHOOK_AUTH_REQUIRED:
+    if settings.ENVIRONMENT == "staging" and not settings.WEBHOOK_AUTH_REQUIRED:
+        raise ValueError(
+            "[Security] Startup rejected: WEBHOOK_AUTH_REQUIRED must be true in staging environment."
+        )
+
+    if settings.ENVIRONMENT == "staging":
+        ok_wh, wh_reason = validate_webhook_auth_token(settings.effective_voicelink_auth_token)
+        if not ok_wh:
+            raise ValueError(
+                f"[Security] Startup rejected: Missing or insecure telephony webhook token ({wh_reason}). "
+                "Configure a strong VOICELINK_AUTH_TOKEN (>= 16 characters) for staging."
+            )
+
+    if settings.ENVIRONMENT in ("production", "staging") and settings.WEBHOOK_AUTH_REQUIRED:
         ok_wh, wh_reason = validate_webhook_auth_token(settings.effective_voicelink_auth_token)
         ok_basic = bool(
             settings.EXOTEL_VOICEBOT_BASIC_USER
@@ -76,6 +89,17 @@ def _enforce_startup_security_gates():
                 )
 
     if settings.ENVIRONMENT in ("production", "staging"):
+        from backend.app.core.config import validate_redis_url_safety
+
+        if (settings.SESSION_STORE_BACKEND or "").strip().lower() == "redis":
+            ok_redis_url, redis_reason = validate_redis_url_safety(
+                settings.REDIS_URL, require_password=True
+            )
+            if not ok_redis_url:
+                raise ValueError(
+                    f"[Security] Startup rejected: Invalid or unauthenticated Redis configuration in "
+                    f"{settings.ENVIRONMENT} ({redis_reason})."
+                )
         validate_trusted_proxy_config(
             list(settings.ADMIN_TRUSTED_PROXY_IPS),
             settings.FORWARDED_ALLOW_IPS,
@@ -494,29 +518,104 @@ async def health_dependencies():
 
 @app.get("/metrics")
 async def prometheus_metrics():
-    """Prometheus operational metrics scrape endpoint."""
+    """Prometheus operational metrics scrape endpoint backed by runtime & SQLite state (zero PII)."""
     from fastapi.responses import PlainTextResponse
+    from backend.app.core.metrics import runtime_metrics
+    from backend.app.database.call_storage import call_storage
+    from backend.app.services.pass_booking_service import is_pass_booking_enabled
+
+    snap = runtime_metrics.snapshot()
+    buckets = snap["turn_buckets"]
+
+    active_calls = 0
+    call_counts_by_status: dict[str, int] = {}
+    booking_counts_by_status: dict[str, int] = {}
+    sqlite_healthy = 0
+
+    try:
+        conn = call_storage._get_connection()
+        try:
+            sqlite_healthy = 1
+            for row in conn.execute(
+                "SELECT COALESCE(status, 'unknown') AS st, COUNT(*) AS cnt FROM call_records GROUP BY status"
+            ).fetchall():
+                st = str(row["st"] or "unknown").lower()
+                cnt = int(row["cnt"] or 0)
+                call_counts_by_status[st] = cnt
+                if st == "connected":
+                    active_calls = cnt
+            for row in conn.execute(
+                "SELECT COALESCE(status, 'UNKNOWN') AS st, COUNT(*) AS cnt FROM pass_bookings GROUP BY status"
+            ).fetchall():
+                booking_counts_by_status[str(row["st"] or "UNKNOWN").upper()] = int(row["cnt"] or 0)
+        finally:
+            conn.close()
+    except Exception:
+        sqlite_healthy = 0
+
     lines = [
-        "# HELP citylinc_active_calls Currently active telephony calls",
+        "# HELP citylinc_active_calls Currently active telephony calls recorded in SQLite",
         "# TYPE citylinc_active_calls gauge",
-        "citylinc_active_calls 0",
+        f"citylinc_active_calls {active_calls}",
         "",
-        "# HELP citylinc_call_turns_total Total conversational turns processed",
+        "# HELP citylinc_call_turns_total Total conversational turns processed in this worker",
         "# TYPE citylinc_call_turns_total counter",
-        "citylinc_call_turns_total 0",
+        f"citylinc_call_turns_total {snap['call_turns_total']}",
         "",
-        "# HELP citylinc_turnaround_duration_ms Turnaround duration in milliseconds",
+        "# HELP citylinc_turnaround_duration_ms Context turn processing duration in milliseconds",
         "# TYPE citylinc_turnaround_duration_ms histogram",
-        "citylinc_turnaround_duration_ms_bucket{le=\"50\"} 0",
-        "citylinc_turnaround_duration_ms_bucket{le=\"100\"} 0",
-        "citylinc_turnaround_duration_ms_bucket{le=\"350\"} 0",
-        "citylinc_turnaround_duration_ms_bucket{le=\"+Inf\"} 0",
-        "citylinc_turnaround_duration_ms_sum 0.0",
-        "citylinc_turnaround_duration_ms_count 0",
+        f"citylinc_turnaround_duration_ms_bucket{{le=\"50\"}} {buckets.get(50.0, 0)}",
+        f"citylinc_turnaround_duration_ms_bucket{{le=\"100\"}} {buckets.get(100.0, 0)}",
+        f"citylinc_turnaround_duration_ms_bucket{{le=\"350\"}} {buckets.get(350.0, 0)}",
+        f"citylinc_turnaround_duration_ms_bucket{{le=\"1000\"}} {buckets.get(1000.0, 0)}",
+        f"citylinc_turnaround_duration_ms_bucket{{le=\"5000\"}} {buckets.get(5000.0, 0)}",
+        f"citylinc_turnaround_duration_ms_bucket{{le=\"+Inf\"}} {snap['turn_duration_count']}",
+        f"citylinc_turnaround_duration_ms_sum {snap['turn_duration_sum_ms']}",
+        f"citylinc_turnaround_duration_ms_count {snap['turn_duration_count']}",
+        "",
+        "# HELP citylinc_session_lock_failures_total Distributed/local session lock acquisition or ownership failures",
+        "# TYPE citylinc_session_lock_failures_total counter",
+        f"citylinc_session_lock_failures_total {snap['session_lock_failures_total']}",
+        "",
+        "# HELP citylinc_sqlite_busy_retries_total SQLite connection busy/locked retry attempts",
+        "# TYPE citylinc_sqlite_busy_retries_total counter",
+        f"citylinc_sqlite_busy_retries_total {snap['sqlite_busy_retries_total']}",
+        "",
+        "# HELP citylinc_redis_connection_errors_total Observed Redis connection/operation failures",
+        "# TYPE citylinc_redis_connection_errors_total counter",
+        f"citylinc_redis_connection_errors_total {snap['redis_connection_errors_total']}",
+        "",
+        "# HELP citylinc_sqlite_healthy SQLite database connectivity check (1=healthy, 0=error)",
+        "# TYPE citylinc_sqlite_healthy gauge",
+        f"citylinc_sqlite_healthy {sqlite_healthy}",
+        "",
+        "# HELP citylinc_pass_booking_enabled Bus pass booking kill switch state (1=enabled, 0=disabled)",
+        "# TYPE citylinc_pass_booking_enabled gauge",
+        f"citylinc_pass_booking_enabled {1 if is_pass_booking_enabled() else 0}",
+        "",
+        "# HELP citylinc_calls_total Recorded call records grouped by low-cardinality status",
+        "# TYPE citylinc_calls_total gauge",
+    ]
+    if call_counts_by_status:
+        for st_label in sorted(call_counts_by_status):
+            lines.append(f'citylinc_calls_total{{status="{st_label}"}} {call_counts_by_status[st_label]}')
+    else:
+        lines.append('citylinc_calls_total{status="none"} 0')
+    lines.extend([
+        "",
+        "# HELP citylinc_pass_bookings_total Stored bus pass bookings grouped by lifecycle status",
+        "# TYPE citylinc_pass_bookings_total gauge",
+    ])
+    if booking_counts_by_status:
+        for st_label in sorted(booking_counts_by_status):
+            lines.append(f'citylinc_pass_bookings_total{{status="{st_label}"}} {booking_counts_by_status[st_label]}')
+    else:
+        lines.append('citylinc_pass_bookings_total{status="NONE"} 0')
+    lines.extend([
         "",
         "# HELP citylinc_redis_connected Redis datastore connection status",
-        "# TYPE citylinc_redis_connected gauge"
-    ]
+        "# TYPE citylinc_redis_connected gauge",
+    ])
     try:
         from backend.app.services.conversation_context import context_engine
         ch = context_engine.get_health_status()

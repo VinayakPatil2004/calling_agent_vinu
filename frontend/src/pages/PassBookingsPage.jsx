@@ -67,6 +67,8 @@ export function PassBookingsPage() {
   const [activeTab, setActiveTabState] = useState(initialTab); // "bookings" | "slots" | "centers"
   const [streamMode, setStreamMode] = useState("connecting"); // "live" | "polling" | "connecting"
   const [reloadTick, setReloadTick] = useState(0);
+  const [bookingEnabled, setBookingEnabled] = useState(false);
+  const [bookingPolicyLoaded, setBookingPolicyLoaded] = useState(false);
 
   // KPIs
   const [kpis, setKpis] = useState({
@@ -289,6 +291,10 @@ export function PassBookingsPage() {
         if (!isLatest(seq)) return;
         setItems(Array.isArray(res?.items) ? res.items : []);
         setTotal(Number(res?.total ?? 0));
+        if (typeof res?.booking_enabled === "boolean") {
+          setBookingEnabled(res.booking_enabled);
+          setBookingPolicyLoaded(true);
+        }
         if (res?.kpis && typeof res.kpis === "object") {
           setKpis({
             todays_bookings: Number(res.kpis.todays_bookings ?? 0),
@@ -384,6 +390,10 @@ export function PassBookingsPage() {
       onEvent: (ev) => {
         if (ctrl.signal.aborted) return;
         if (ev?.event === "connected" && ev?.data?.kpis) {
+          if (typeof ev.data.booking_enabled === "boolean") {
+            setBookingEnabled(ev.data.booking_enabled);
+            setBookingPolicyLoaded(true);
+          }
           setKpis({
             todays_bookings: Number(ev.data.kpis.todays_bookings ?? 0),
             pending_checkins: Number(ev.data.kpis.pending_checkins ?? 0),
@@ -606,6 +616,10 @@ export function PassBookingsPage() {
   };
 
   const openCreateBookingModal = () => {
+    if (!bookingEnabled) {
+      setError("New bus pass appointment bookings are currently disabled by administration (PASS_BOOKING_ENABLED=false).");
+      return;
+    }
     setCreateError("");
     setCreateSlotsError("");
     setCreateTouched({});
@@ -712,6 +726,10 @@ export function PassBookingsPage() {
   const handleRescheduleBooking = async (e) => {
     e.preventDefault();
     if (!selected || mutatingRef.current) return;
+    if (!bookingEnabled) {
+      setDetailError("Rescheduling is blocked while new pass bookings are disabled (PASS_BOOKING_ENABLED=false).");
+      return;
+    }
     if (!reschedSlotId) {
       setDetailError("Select an available target slot to reschedule.");
       return;
@@ -987,7 +1005,8 @@ export function PassBookingsPage() {
               <button
                 type="button"
                 onClick={openCreateBookingModal}
-                disabled={activeCenters.length === 0}
+                disabled={!bookingEnabled || activeCenters.length === 0}
+                title={!bookingEnabled ? "New bookings are disabled by server configuration (PASS_BOOKING_ENABLED=false)" : undefined}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[12.5px] font-semibold text-white btn-press focus-ring disabled:opacity-50"
                 style={{ background: "var(--color-accent)" }}
               >
@@ -1021,6 +1040,24 @@ export function PassBookingsPage() {
       )}
 
       <ErrorBanner message={error} onRetry={() => triggerRefresh(false)} />
+
+      {bookingPolicyLoaded && !bookingEnabled && (
+        <div
+          role="status"
+          data-testid="booking-disabled-banner"
+          className="p-3.5 rounded-xl flex items-start gap-3 text-[13px] border"
+          style={{
+            background: "var(--color-warning-subtle, #FFF7ED)",
+            borderColor: "rgba(200, 109, 45, 0.35)",
+            color: "var(--color-warning, #9A3412)",
+          }}
+        >
+          <span className="font-semibold shrink-0">Bookings Disabled:</span>
+          <span>
+            New bus pass appointment bookings and slot rescheduling are currently disabled (<code>PASS_BOOKING_ENABLED=false</code>). Existing appointments can still be viewed, checked in, completed, marked no-show, or cancelled.
+          </span>
+        </div>
+      )}
 
       {/* Live KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -2160,7 +2197,7 @@ export function PassBookingsPage() {
                       Mark Completed
                     </button>
                   )}
-                  {actions.canReschedule && (
+                  {actions.canReschedule && bookingEnabled && (
                     <button
                       type="button"
                       disabled={mutating}

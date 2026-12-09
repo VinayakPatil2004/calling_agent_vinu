@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -175,6 +176,29 @@ class IdempotencyConflictError(BookingDomainError):
 class InvalidBookingInputError(BookingDomainError):
     def __init__(self, message: str = "Invalid booking request input."):
         super().__init__(message, code="INVALID_BOOKING_INPUT", status_code=400)
+
+
+class PassBookingDisabledError(BookingDomainError):
+    def __init__(
+        self,
+        message: str = "New bus pass appointment bookings are currently disabled by administration.",
+    ):
+        super().__init__(message, code="PASS_BOOKING_DISABLED", status_code=503)
+
+
+def is_pass_booking_enabled() -> bool:
+    """
+    Authoritative server-side check for PASS_BOOKING_ENABLED.
+    Defaults strictly to False (including when unset in environment).
+    """
+    from backend.app.core.config import settings
+
+    if "PASS_BOOKING_ENABLED" in settings.__dict__:
+        return bool(settings.__dict__["PASS_BOOKING_ENABLED"])
+    raw_env = os.getenv("PASS_BOOKING_ENABLED")
+    if raw_env is not None:
+        return raw_env.strip().lower() in ("true", "1", "yes")
+    return bool(getattr(settings, "PASS_BOOKING_ENABLED", False))
 
 
 # =============================================================================
@@ -418,6 +442,13 @@ class BusPassBookingService:
     ) -> None:
         self.storage = storage or call_storage
         self.event_broker = event_broker or BookingEventBroker()
+
+    def is_booking_enabled(self) -> bool:
+        return is_pass_booking_enabled()
+
+    def ensure_booking_enabled(self) -> None:
+        if not self.is_booking_enabled():
+            raise PassBookingDisabledError()
 
     @contextmanager
     def _immediate_tx(self):
@@ -1172,6 +1203,7 @@ class BusPassBookingService:
         actor_user_id: Optional[str] = None,
         actor_username: Optional[str] = None,
     ) -> Dict[str, Any]:
+        self.ensure_booking_enabled()
         clean_center_id = str(center_id or "").strip()
         clean_slot_id = str(slot_id or "").strip()
         if not clean_center_id or not clean_slot_id:
@@ -1361,6 +1393,7 @@ class BusPassBookingService:
         actor_user_id: Optional[str] = None,
         actor_username: Optional[str] = None,
     ) -> Dict[str, Any]:
+        self.ensure_booking_enabled()
         return self._reserve_booking(
             center_id=center_id,
             slot_id=slot_id,
@@ -1398,6 +1431,7 @@ class BusPassBookingService:
         actor_user_id: Optional[str] = None,
         actor_username: Optional[str] = "voice_agent",
     ) -> Dict[str, Any]:
+        self.ensure_booking_enabled()
         return self._reserve_booking(
             center_id=center_id,
             slot_id=slot_id,
@@ -1426,6 +1460,7 @@ class BusPassBookingService:
         actor_user_id: Optional[str] = None,
         actor_username: Optional[str] = None,
     ) -> Dict[str, Any]:
+        self.ensure_booking_enabled()
         clean_id = str(booking_id or "").strip()
         clean_notes = mask_pii_text(str(notes).strip())[:1000] if notes and str(notes).strip() else None
         now_iso = get_utc_now().isoformat()
@@ -1715,6 +1750,7 @@ class BusPassBookingService:
         actor_user_id: Optional[str] = None,
         actor_username: Optional[str] = None,
     ) -> Dict[str, Any]:
+        self.ensure_booking_enabled()
         clean_id = str(booking_id or "").strip()
         target_slot_id = str(new_slot_id or "").strip()
         if not target_slot_id:
@@ -1988,6 +2024,7 @@ class BusPassBookingService:
                 "limit": lim,
                 "offset": off,
                 "kpis": kpis,
+                "booking_enabled": self.is_booking_enabled(),
             }
         finally:
             conn.close()

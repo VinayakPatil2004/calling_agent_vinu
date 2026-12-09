@@ -22,11 +22,11 @@
    - Mode: AOF enabled (`appendonly yes`, `appendfsync everysec`).
    - Replay: Automatic on container start.
 2. **SQLite Call Storage Database**:
-   - File: `call_storage.db`.
+   - Runtime Path: `/app/data/sqlite/call_records.db` (see [SQLITE_BACKUP_RESTORE.md](../deployment/SQLITE_BACKUP_RESTORE.md)).
    - Mode: WAL (`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`).
-   - Backup: Automated snapshot via `VACUUM INTO`.
+   - Backup: WAL-safe online snapshot via SQLite's native `.backup()` API (`scripts/sqlite_backup_restore.py`).
 3. **Supervisor Policies & Semantic Corrections**:
-   - Files: `data/citylinc_policies.json` + `call_storage.db` table `semantic_corrections`.
+   - Files: `data/citylinc_policies.json` + `/app/data/sqlite/call_records.db` table `semantic_corrections`.
    - Replay: Loaded dynamically into memory on worker startup.
 
 ---
@@ -84,20 +84,16 @@ curl -s http://localhost:8000/health/dependencies | jq .
 ## 6. Database Restoration Protocol
 1. Stop application workers to release WAL file locks:
    ```bash
-   docker compose stop citylinc-voice
+   docker compose stop citylinc-backend
    ```
 2. Verify SQLite database integrity:
    ```bash
-   sqlite3 call_storage.db "PRAGMA integrity_check;"
+   sqlite3 /app/data/sqlite/call_records.db "PRAGMA integrity_check;"
    ```
-3. If corruption detected, restore from latest automated hourly snapshot:
-   ```bash
-   cp /backups/snapshots/call_storage_latest.db call_storage.db
-   sqlite3 call_storage.db "PRAGMA wal_checkpoint(TRUNCATE);"
-   ```
+3. If corruption detected, restore using the WAL-safe runbook ([SQLITE_BACKUP_RESTORE.md](../deployment/SQLITE_BACKUP_RESTORE.md)) and remove stale `-wal`/`-shm` sidecars before replacing `/app/data/sqlite/call_records.db`.
 4. Restart application workers:
    ```bash
-   docker compose start citylinc-voice
+   docker compose start citylinc-backend
    ```
 5. Confirm operational readiness:
    ```bash

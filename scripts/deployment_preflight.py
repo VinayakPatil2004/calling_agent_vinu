@@ -208,12 +208,12 @@ def check_redis_and_session_config(
         return False, pw_msg
 
     # Validate Compose URL template safely by substituting a redacted URL-safe sentinel
-    template_url = compose_redis_url
-    for placeholder in (
-        "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env.production}",
-        "${REDIS_PASSWORD}",
-    ):
-        template_url = template_url.replace(placeholder, "SafeRedactedSentinel1234")
+    import re
+    template_url = re.sub(
+        r"\$\{REDIS_PASSWORD(?::\?[^}]*)?\}",
+        "SafeRedactedSentinel1234",
+        compose_redis_url,
+    )
     ok_tpl, tpl_msg = validate_redis_url_safety(template_url, require_password=True)
     if not ok_tpl:
         return False, f"Compose REDIS_URL template invalid: {tpl_msg}"
@@ -362,9 +362,16 @@ def check_environment_and_secrets() -> Tuple[bool, str]:
         return False, redis_details
     checks.append(redis_details)
 
-    # 2b. Webhook Authentication (fail-closed in production when required)
+    # 2b. Webhook Authentication (fail-closed in production and staging)
     wh_token = settings.effective_voicelink_auth_token
-    if settings.ENVIRONMENT == "production" and settings.WEBHOOK_AUTH_REQUIRED:
+    if settings.ENVIRONMENT == "staging":
+        if not settings.WEBHOOK_AUTH_REQUIRED:
+            return False, "Staging requires WEBHOOK_AUTH_REQUIRED=true."
+        ok_wh, wh_msg = validate_webhook_auth_token(wh_token)
+        if not ok_wh:
+            return False, f"Telephony webhook auth invalid for staging: {wh_msg}"
+        checks.append("Webhook Auth: CONFIGURED (fail-closed staging)")
+    elif settings.ENVIRONMENT == "production" and settings.WEBHOOK_AUTH_REQUIRED:
         ok_wh, wh_msg = validate_webhook_auth_token(wh_token)
         if not ok_wh:
             return False, f"Telephony webhook auth invalid: {wh_msg}"

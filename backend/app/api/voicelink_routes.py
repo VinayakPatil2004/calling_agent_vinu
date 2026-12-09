@@ -194,7 +194,7 @@ _EXOTEL_MAX_URL_LENGTH = 256
 def _is_auth_required() -> bool:
     """Returns True when telephony authentication must fail closed."""
     env_norm = (settings.ENVIRONMENT or "").strip().lower()
-    return env_norm == "production" or bool(getattr(settings, "WEBHOOK_AUTH_REQUIRED", False))
+    return env_norm in ("production", "staging") or bool(getattr(settings, "WEBHOOK_AUTH_REQUIRED", False))
 
 
 def _has_any_exotel_auth_configured() -> bool:

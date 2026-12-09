@@ -231,15 +231,44 @@ def test_dockerignore_excludes_recursive_env_and_sqlite_artifacts():
 
 def test_staging_compose_and_example_declare_required_security_env_vars():
     env_map = _parse_service_env(ROOT_DIR / "docker-compose.staging.yml", "citylinc-backend")
-    assert "ADMIN_JWT_SECRET" in env_map
-    assert "ADMIN_JWT_SECRET" in env_map["ADMIN_JWT_SECRET"]
-    assert "ALLOWED_HOSTS" in env_map
-    assert "citylinc-staging-backend" in env_map["ALLOWED_HOSTS"]
-    assert "POLICY_ADMIN_API_KEY" in env_map
+    assert env_map.get("ENVIRONMENT") == "staging"
+    assert env_map.get("UVICORN_WORKERS") == "1"
+    assert env_map.get("DATABASE_URL") == ""
+    assert "false" in env_map.get("PASS_BOOKING_ENABLED", "")
+    assert "true" in env_map.get("WEBHOOK_AUTH_REQUIRED", "")
+
+    for required_fail_closed_var in (
+        "ADMIN_JWT_SECRET",
+        "POLICY_ADMIN_API_KEY",
+        "VOICELINK_AUTH_TOKEN",
+        "ALLOWED_ORIGINS",
+        "ALLOWED_HOSTS",
+    ):
+        assert required_fail_closed_var in env_map
+        val = env_map[required_fail_closed_var]
+        assert f"${{{required_fail_closed_var}:?" in val, (
+            f"Compose must fail closed when {required_fail_closed_var} is unset, got: {val}"
+        )
+
+    assert "REDIS_PASSWORD:?" in env_map.get("REDIS_URL", "")
 
     stg_ex = dotenv_values(ROOT_DIR / ".env.staging.example")
-    assert stg_ex.get("ADMIN_JWT_SECRET")
+    assert stg_ex.get("ENVIRONMENT") == "staging"
+    assert stg_ex.get("WEBHOOK_AUTH_REQUIRED") == "true"
+    assert stg_ex.get("PASS_BOOKING_ENABLED") == "false"
     assert stg_ex.get("ALLOWED_HOSTS")
+    assert stg_ex.get("ALLOWED_ORIGINS")
+    for secret_key in (
+        "ADMIN_JWT_SECRET",
+        "POLICY_ADMIN_API_KEY",
+        "REDIS_PASSWORD",
+        "VOICELINK_AUTH_TOKEN",
+        "ADMIN_BOOTSTRAP_PASSWORD",
+    ):
+        assert secret_key in stg_ex, f".env.staging.example must declare {secret_key}"
+        assert (stg_ex.get(secret_key) or "") == "", (
+            f".env.staging.example must keep {secret_key} empty (no placeholder/default secrets)"
+        )
 
 
 def test_resolve_sqlalchemy_postgres_url_handles_sqlalchemy21_psycopg2_fallback():

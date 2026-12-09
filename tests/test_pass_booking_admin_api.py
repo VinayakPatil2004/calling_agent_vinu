@@ -31,6 +31,12 @@ def _future_date_str(days_ahead: int = 2) -> str:
     return (date.fromisoformat(get_ist_business_date()) + timedelta(days=days_ahead)).isoformat()
 
 
+@pytest.fixture(autouse=True)
+def _enable_booking_feature_for_api_suite(monkeypatch):
+    """Enable PASS_BOOKING_ENABLED inside Phase 1 API functional suite; kill-switch tests live separately."""
+    monkeypatch.setattr(settings, "PASS_BOOKING_ENABLED", True)
+
+
 def _login_headers(client: TestClient, username: str, password: str) -> dict:
     resp = client.post("/api/admin/auth/login", json={"username": username, "password": password})
     assert resp.status_code == 200, resp.text

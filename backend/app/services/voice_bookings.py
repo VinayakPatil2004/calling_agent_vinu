@@ -27,6 +27,7 @@ from backend.app.services.pass_booking_service import (
     InvalidBookingInputError,
     MAX_SLOT_GENERATION_DAYS,
     PASS_CATEGORIES,
+    PassBookingDisabledError,
     SlotBlockedError,
     SlotExpiredError,
     SlotFullError,
@@ -871,6 +872,17 @@ def process_booking_turn(
     from backend.app.services.conversation_context import BookingDraftState
 
     eff_now = now_ist if now_ist is not None else get_ist_now()
+
+    if not booking_service.is_booking_enabled():
+        ctx.booking_draft = None
+        ctx.metadata.pop("pending_booking_commit", None)
+        msg = {
+            "mr-IN": "सध्या नवीन बस पास अपॉइंटमेंट बुकिंग सेवा तात्पुरती बंद आहे. कृपया नंतर प्रयत्न करा किंवा इतर बस माहितीसाठी विचारा.",
+            "hi-IN": "फिलहाल नई बस पास अपॉइंटमेंट बुकिंग सेवा अस्थायी रूप से बंद है। कृपया बाद में प्रयास करें या किसी अन्य बस जानकारी के लिए पूछें।",
+            "en-IN": "New bus pass appointment booking is currently disabled. Please try again later or ask for any other bus information.",
+        }.get(lang, "New bus pass appointment booking is currently disabled.")
+        return _build_turn_reply(msg, intent="pass_booking_disabled", lang=lang)
+
     draft: Optional[BookingDraftState] = getattr(ctx, "booking_draft", None)
     if draft is None or draft.state in ("IDLE", "BOOKING_CONFIRMED", "BOOKING_CANCELLED", "BOOKING_FAILED"):
         draft = BookingDraftState(
@@ -1140,6 +1152,18 @@ def maybe_commit_voice_booking(
         if not pending or draft is None or draft.state != "COMMIT_BOOKING":
             return None
 
+        eff_lang = ctx.language or language or "mr-IN"
+        if not eff_booking_service.is_booking_enabled():
+            ctx.metadata.pop("pending_booking_commit", None)
+            ctx.booking_draft = None
+            context_engine.save_context(ctx)
+            disabled_msg = {
+                "mr-IN": "सध्या नवीन बस पास अपॉइंटमेंट बुकिंग सेवा तात्पुरती बंद आहे. कृपया नंतर प्रयत्न करा.",
+                "hi-IN": "फिलहाल नई बस पास अपॉइंटमेंट बुकिंग सेवा अस्थायी रूप से बंद है। कृपया बाद में प्रयास करें।",
+                "en-IN": "New bus pass appointment booking is currently disabled. Please try again later.",
+            }.get(eff_lang, "New bus pass appointment booking is currently disabled.")
+            return {"committed": False, "reason": "PASS_BOOKING_DISABLED", "recovery_text": disabled_msg}
+
         attempt_id = draft.attempt_id or uuid.uuid4().hex[:12]
         if ctx.metadata.get("last_committed_attempt_id") == attempt_id:
             ctx.metadata.pop("pending_booking_commit", None)
@@ -1256,6 +1280,17 @@ def maybe_commit_voice_booking(
                 "en-IN": "There is already an active appointment registered for this mobile number in that slot.",
             }.get(eff_lang, "An active appointment already exists for this slot.")
             return {"committed": False, "reason": "DUPLICATE_BOOKING", "recovery_text": dup_msg}
+
+        except PassBookingDisabledError:
+            ctx.metadata.pop("pending_booking_commit", None)
+            ctx.booking_draft = None
+            context_engine.save_context(ctx)
+            disabled_msg = {
+                "mr-IN": "सध्या नवीन बस पास अपॉइंटमेंट बुकिंग सेवा तात्पुरती बंद आहे. कृपया नंतर प्रयत्न करा.",
+                "hi-IN": "फिलहाल नई बस पास अपॉइंटमेंट बुकिंग सेवा अस्थायी रूप से बंद है। कृपया बाद में प्रयास करें।",
+                "en-IN": "New bus pass appointment booking is currently disabled. Please try again later.",
+            }.get(eff_lang, "New bus pass appointment booking is currently disabled.")
+            return {"committed": False, "reason": "PASS_BOOKING_DISABLED", "recovery_text": disabled_msg}
 
         except (BookingDomainError, InvalidBookingInputError) as err:
             ctx.metadata.pop("pending_booking_commit", None)

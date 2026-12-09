@@ -415,7 +415,14 @@ async def stream_booking_events(
     async def _event_generator():
         try:
             kpis = pass_booking_service.get_dashboard_kpis()
-            init_payload = json.dumps({"event": "connected", "kpis": kpis}, ensure_ascii=False)
+            init_payload = json.dumps(
+                {
+                    "event": "connected",
+                    "kpis": kpis,
+                    "booking_enabled": pass_booking_service.is_booking_enabled(),
+                },
+                ensure_ascii=False,
+            )
             yield f"event: connected\ndata: {init_payload}\n\n"
             while True:
                 if await request.is_disconnected():

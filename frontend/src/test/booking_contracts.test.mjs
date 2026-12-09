@@ -747,3 +747,12 @@ test("Asia/Kolkata slot expiration excludes past dates and started/expired today
   assert.equal(expiredOnClick.status, "validation_error");
   assert.equal(createCalled, 0);
 });
+
+test("PassBookingsPage surfaces PASS_BOOKING_ENABLED status banner and blocks create/reschedule when disabled", () => {
+  const pageSrc = fs.readFileSync(path.join(SRC_ROOT, "pages", "PassBookingsPage.jsx"), "utf8");
+  assert.match(pageSrc, /booking-disabled-banner/);
+  assert.match(pageSrc, /PASS_BOOKING_ENABLED=false/);
+  assert.match(pageSrc, /setBookingEnabled\(res\.booking_enabled\)/);
+  assert.match(pageSrc, /disabled=\{!bookingEnabled \|\| activeCenters\.length === 0\}/);
+  assert.match(pageSrc, /actions\.canReschedule && bookingEnabled/);
+});
