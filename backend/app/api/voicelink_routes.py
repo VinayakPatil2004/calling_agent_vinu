@@ -1071,7 +1071,10 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 playback_started_at = time.time()
                 await stream_telephony_chunks_with_jitter_buffer(websocket, stream_sid, chunks)
             elif stream_sid:
-                logger.warning(f"[VoiceLinkWS] Could not produce telephony chunks for text: '{text_to_speak[:50]}...'")
+                logger.warning(
+                    "[VoiceLinkWS] Could not produce telephony chunks for text: '%s...'",
+                    mask_pii_text(text_to_speak[:50]),
+                )
         except asyncio.CancelledError:
             logger.debug("[VoiceLinkWS] Outbound playback cancelled due to barge-in.")
         except Exception as e:
@@ -1187,7 +1190,7 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             if is_tamil:
                 logger.warning(
                     f"[VoiceLinkWS] Tamil hallucination suppressed (STT lang={sarvam_stt_lang}, "
-                    f"raw='{raw_caller_text}'). Clamping language to mr-IN."
+                    f"raw='{mask_pii_text(raw_caller_text)}'). Clamping language to mr-IN."
                 )
                 sarvam_stt_lang = "mr-IN"
                 raw_caller_text = re.sub(r'[\u0B80-\u0BFF]+', '', raw_caller_text).strip()
@@ -1223,7 +1226,10 @@ async def voicelink_websocket_stream(websocket: WebSocket):
             if active_ctx and active_ctx.language_locked:
                 detected_lang = active_ctx.language
                 current_call_lang = active_ctx.language
-                logger.info(f"[VoiceLinkWS] Caller said (language LOCKED to {detected_lang}): '{caller_text}'")
+                logger.info(
+                    f"[VoiceLinkWS] Caller said (language LOCKED to {detected_lang}): "
+                    f"'{mask_pii_text(caller_text)}'"
+                )
             else:
                 # Dynamically detect caller's language combining transcript text + safe STT acoustic language + session history
                 safe_stt_lang = sarvam_stt_lang if sarvam_stt_lang in ("mr-IN", "hi-IN", "en-IN") else current_call_lang
@@ -1237,7 +1243,10 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 if detected_lang not in ("mr-IN", "hi-IN", "en-IN"):
                     detected_lang = "mr-IN"
                 current_call_lang = detected_lang
-                logger.info(f"[VoiceLinkWS] Caller said ({detected_lang}, conf={det_result.confidence:.2f}): '{caller_text}'")
+                logger.info(
+                    f"[VoiceLinkWS] Caller said ({detected_lang}, conf={det_result.confidence:.2f}): "
+                    f"'{mask_pii_text(caller_text)}'"
+                )
 
             # Broadcast caller speech to live web dashboard
             await telephony_monitor.broadcast({
@@ -1256,7 +1265,9 @@ async def voicelink_websocket_stream(websocket: WebSocket):
                 detected_lang = current_call_lang
 
             if ctx_turn.get("ignore_playback", False):
-                logger.info(f"[VoiceLinkWS] Silently ignoring ambient chatter: '{caller_text}'")
+                logger.info(
+                    f"[VoiceLinkWS] Silently ignoring ambient chatter: '{mask_pii_text(caller_text)}'"
+                )
                 if was_interrupted:
                     was_interrupted = False
                     prompt_text = "मी ऐकतो आहे, बोला." if current_call_lang == "mr-IN" else ("मैं सुन रहा हूँ, बोलिए।" if current_call_lang == "hi-IN" else "I'm listening, please speak.")

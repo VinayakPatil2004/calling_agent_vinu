@@ -579,31 +579,58 @@ async def test_webrtc_query_recovers_gracefully_on_lock_error(monkeypatch):
     assert sent_payloads[-1] == {"type": "status", "status": "listening"}
 
 
-def test_voicelink_utterance_handles_lock_error_with_degraded_prompt(monkeypatch):
+def test_voicelink_utterance_handles_lock_error_with_degraded_prompt(monkeypatch, caplog):
     client = TestClient(app)
     call_sid = f"vl_lock_api_{uuid.uuid4().hex[:8]}"
+    raw_phone = "+919876543299"
+    raw_transcript_phone = "9876543299"
     played_texts: List[str] = []
+    greeting_stream_complete = threading.Event()
 
     async def fake_play_tts(text: str, language_code: str = "mr-IN", **kwargs):
         played_texts.append(text)
         return {"audio_base64": ""}
 
     async def fake_stream_chunks(websocket, stream_sid, chunks, **kwargs):
+        greeting_stream_complete.set()
         return None
 
     monkeypatch.setattr("backend.app.core.config.settings.ENVIRONMENT", "development")
     monkeypatch.setattr("backend.app.core.config.settings.WEBHOOK_AUTH_REQUIRED", False)
 
     import base64 as _b64
-    # Oscillating 8kHz 16-bit PCM wave (160 samples = 320 bytes = 20ms) for high RMS
-    loud_pcm = _b64.b64encode((b"\xff\x3f\x01\xc0" * 80)).decode("ascii")
+    import math
+    import struct
+
+    # Deterministic voiced 8kHz PCM with a continuous 180Hz fundamental,
+    # harmonics, and a slow amplitude envelope. Three onset frames are held
+    # back by VAD hysteresis, so send enough audio to exceed the existing
+    # 160ms voiced-audio requirement after onset confirmation.
+    speech_payloads = []
+    for frame_index in range(16):
+        frame = bytearray()
+        for sample_index in range(160):
+            absolute_sample = frame_index * 160 + sample_index
+            envelope = 0.8 + 0.2 * math.sin(2 * math.pi * 3 * absolute_sample / 8000)
+            sample = int(
+                envelope * (
+                    6500 * math.sin(2 * math.pi * 180 * absolute_sample / 8000)
+                    + 2600 * math.sin(2 * math.pi * 360 * absolute_sample / 8000)
+                    + 1000 * math.sin(2 * math.pi * 540 * absolute_sample / 8000)
+                )
+            )
+            frame.extend(struct.pack("<h", sample))
+        speech_payloads.append(_b64.b64encode(frame).decode("ascii"))
     silent_pcm = _b64.b64encode(b"\x00\x00" * 160).decode("ascii")
 
     with patch("backend.app.api.voicelink_routes.stt_client.transcribe", new_callable=AsyncMock) as mock_stt, \
          patch("backend.app.api.voicelink_routes.tts_client.synthesize", side_effect=fake_play_tts), \
          patch("backend.app.api.voicelink_routes.stream_telephony_chunks_with_jitter_buffer", side_effect=fake_stream_chunks), \
-         patch("backend.app.api.voicelink_routes.context_engine.process_turn", side_effect=SessionLockAcquisitionError("contended")):
-        mock_stt.return_value = {"transcript": "सीबीएस बस", "language_code": "mr-IN"}
+         patch("backend.app.api.voicelink_routes.context_engine.process_turn", side_effect=SessionLockAcquisitionError("contended")) as mock_process_turn:
+        mock_stt.return_value = {
+            "transcript": f"सीबीएस बस, माझा नंबर {raw_transcript_phone}",
+            "language_code": "mr-IN",
+        }
 
         with client.websocket_connect(f"/api/telephony/exotel/stream?call_sid={call_sid}") as ws:
             ws.send_json({"event": "connected"})
@@ -617,12 +644,14 @@ def test_voicelink_utterance_handles_lock_error_with_degraded_prompt(monkeypatch
                     "media_format": {"encoding": "audio/x-raw", "sample_rate": 8000},
                 },
             })
-            # Let the fast greeting task finish so bot_is_speaking is False
-            time.sleep(0.08)
+            # Wait for greeting audio to flush so bot_is_speaking is False before
+            # feeding a caller utterance; this avoids a race with barge-in gating.
+            assert greeting_stream_complete.wait(timeout=2.0)
+            time.sleep(0.05)
 
-            # Feed oscillating loud frames (speech onset) + silent frames (EOS + >=12800 PCM16k bytes)
-            for _ in range(8):
-                ws.send_json({"event": "media", "stream_sid": "strm_lock_1", "media": {"payload": loud_pcm}})
+            # Feed voiced frames (speech onset) + silence frames (EOS).
+            for speech_pcm in speech_payloads:
+                ws.send_json({"event": "media", "stream_sid": "strm_lock_1", "media": {"payload": speech_pcm}})
             for _ in range(25):
                 ws.send_json({"event": "media", "stream_sid": "strm_lock_1", "media": {"payload": silent_pcm}})
 
@@ -634,7 +663,11 @@ def test_voicelink_utterance_handles_lock_error_with_degraded_prompt(monkeypatch
 
             ws.send_json({"event": "stop", "stream_sid": "strm_lock_1"})
 
+    mock_stt.assert_awaited_once()
+    mock_process_turn.assert_called_once()
     assert any(DEGRADED_TECHNICAL_ERROR_PROMPTS["mr-IN"] in t for t in played_texts)
+    assert raw_phone not in caplog.text
+    assert raw_transcript_phone not in caplog.text
 
 
 # ==============================================================================

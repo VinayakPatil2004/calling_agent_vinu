@@ -128,9 +128,11 @@ class CallRestrictionService:
         """
         effective_phone = raw_phone or caller_phone
         # 1. Validate caller identity
-        is_valid, canonical_phone, err_reason = normalize_mobile_number(effective_phone)
+        is_valid, canonical_phone, _ = normalize_mobile_number(effective_phone)
         if not is_valid or not canonical_phone:
-            logger.warning(f"[RateLimit] Inbound call rejected: Invalid caller identity ({err_reason})")
+            # Normalizer diagnostics may contain a prefix of unsupported numbers.
+            # Keep this generic so no caller digits reach logs.
+            logger.warning("[RateLimit] Inbound call rejected: invalid caller identity.")
             return CallCheckResult(
                 allowed=False,
                 status="invalid_caller",
@@ -228,9 +230,13 @@ class CallRestrictionService:
             )
 
         effective_phone = raw_phone or caller_phone
-        is_valid, canonical_phone, err_reason = normalize_mobile_number(effective_phone)
+        is_valid, canonical_phone, _ = normalize_mobile_number(effective_phone)
         if not is_valid or not canonical_phone:
-            logger.warning(f"[RateLimit] Connect failed for {provider_call_id}: {err_reason}")
+            # Do not log normalizer diagnostics: malformed-number errors may contain digits.
+            logger.warning(
+                "[RateLimit] Connect failed for %s: invalid caller identity.",
+                provider_call_id,
+            )
             return CallConnectResult(
                 allowed=False,
                 status="invalid_caller",
